@@ -481,42 +481,6 @@ function Dashboard() {
             </div>
           )}
 
-          {/* Patch 0005: Solver Diagnostics & Exact-Fit Callouts Banner */}
-          {daySchedule?.diagnostics && daySchedule.diagnostics.length > 0 && (
-            <div className="space-y-2">
-              {daySchedule.diagnostics.map((diag, dIdx) => {
-                const isTie = diag.kind === 'WEIGHT_TIE_AMBIGUITY'
-                const isShrunk = diag.kind === 'INTRUDER_SHRUNK'
-                const isShared = diag.kind === 'EQUAL_PRIORITY_SHARED'
-                const styleClass = isTie
-                  ? 'bg-rose-950/30 border-rose-500/40 text-rose-200'
-                  : isShrunk
-                    ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
-                    : isShared
-                      ? 'bg-indigo-950/30 border-indigo-500/40 text-indigo-200'
-                      : 'bg-slate-900/60 border-slate-700 text-slate-300'
-                return (
-                  <div key={dIdx} className={`p-3.5 rounded-2xl border text-xs space-y-1 ${styleClass}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-extrabold text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-black/30">
-                        {diag.kind}
-                      </span>
-                      {diag.windowStart !== undefined && diag.windowEnd !== undefined && (
-                        <span className="font-mono text-[11px] opacity-80">
-                          Window: {formatTime(diag.windowStart)}–{formatTime(diag.windowEnd)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-semibold">{diag.message}</p>
-                    {diag.suggestion && (
-                      <p className="text-[11px] opacity-85 italic">💡 {diag.suggestion}</p>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-
           {/* Timeline: anchors + tasks interleaved */}
           <div className="relative pl-6 ml-4 border-l-2 border-dashed border-slate-800 space-y-6">
             {timelineItems.length === 0 && (
@@ -1210,6 +1174,42 @@ function Dashboard() {
               <p className="text-[10px] text-amber-500/50 italic">
                 Adjust weights or remove tasks to fit these into today's schedule.
               </p>
+            </div>
+          )}
+
+          {/* Patch 0005: Solver Diagnostics & Exact-Fit Callouts Banner */}
+          {daySchedule?.diagnostics && daySchedule.diagnostics.length > 0 && (
+            <div className="mt-6 space-y-2">
+              {daySchedule.diagnostics.map((diag, dIdx) => {
+                const isTie = diag.kind === 'WEIGHT_TIE_AMBIGUITY'
+                const isShrunk = diag.kind === 'INTRUDER_SHRUNK'
+                const isShared = diag.kind === 'EQUAL_PRIORITY_SHARED'
+                const styleClass = isTie
+                  ? 'bg-rose-950/30 border-rose-500/40 text-rose-200'
+                  : isShrunk
+                    ? 'bg-amber-950/30 border-amber-500/40 text-amber-200'
+                    : isShared
+                      ? 'bg-indigo-950/30 border-indigo-500/40 text-indigo-200'
+                      : 'bg-slate-900/60 border-slate-700 text-slate-300'
+                return (
+                  <div key={dIdx} className={`p-3.5 rounded-2xl border text-xs space-y-1 ${styleClass}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-extrabold text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-black/30">
+                        {diag.kind}
+                      </span>
+                      {diag.windowStart !== undefined && diag.windowEnd !== undefined && (
+                        <span className="font-mono text-[11px] opacity-80">
+                          Window: {formatTime(diag.windowStart)}–{formatTime(diag.windowEnd)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="font-semibold">{diag.message}</p>
+                    {diag.suggestion && (
+                      <p className="text-[11px] opacity-85 italic">💡 {diag.suggestion}</p>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>
