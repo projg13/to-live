@@ -341,7 +341,7 @@ export function createCookingSequencer(
     onTaskSimulated(
       state: CookingInventoryState,
       taskId: string,
-      startMinutes: number,
+      _startMinutes: number,
       endMinutes: number,
       ctx: SequencerContext
     ): CookingInventoryState {
