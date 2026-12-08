@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useSchedulerStore } from '../store/schedulerStore'
 import { useTaskStore } from '../store/taskStore'
 import { useAnchorStore } from '../store/anchorStore'
@@ -8,7 +8,7 @@ import { useObligationStore } from '../store/obligationStore'
 import { useRecoveryStore } from '../store/recoveryStore'
 import { usePlannerStore } from '../store/plannerStore'
 import { formatTime } from '../types/anchor'
-import { MOTIVATIONAL_QUOTES, pickRandomQuoteIndex } from '../quotes'
+import { fetchLiveQuote, type MotivationalQuote } from '../quotes'
 import type { AdhocTask, ScheduledItem } from '../types/scheduler'
 import type { ResolveContext } from '../store/schedulerStore'
 
@@ -100,7 +100,28 @@ function Dashboard() {
 
   const showDebug = scheduler.debugMode
   const [showCompleted, setShowCompleted] = useState(true)
-  const [quoteIndex, setQuoteIndex] = useState(() => pickRandomQuoteIndex())
+  const [quote, setQuote] = useState<MotivationalQuote | null>(null)
+  const [loadingQuote, setLoadingQuote] = useState(true)
+  const quoteAbortRef = useRef<AbortController | null>(null)
+
+  const loadNewQuote = async (excludeText?: string) => {
+    quoteAbortRef.current?.abort()
+    const controller = new AbortController()
+    quoteAbortRef.current = controller
+    setLoadingQuote(true)
+    const next = await fetchLiveQuote(excludeText, controller.signal)
+    if (!controller.signal.aborted) {
+      setQuote(next)
+      setLoadingQuote(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadNewQuote()
+    return () => {
+      quoteAbortRef.current?.abort()
+    }
+  }, [])
   const debugTimeOverride = scheduler.debugTimeOverride
   const setDebugTimeOverride = scheduler.setDebugTimeOverride
   const debugDateOverride = scheduler.debugDateOverride
@@ -483,32 +504,37 @@ function Dashboard() {
             </div>
           )}
 
-          {/* Motivational Quote */}
-          {(() => {
-            const quote = MOTIVATIONAL_QUOTES[quoteIndex]
-            if (!quote) return null
-            return (
-              <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-gradient-to-r from-slate-900/70 via-slate-900/50 to-indigo-950/30 border border-slate-800/80 shadow-sm">
-                <div className="min-w-0">
+          {/* Live Motivational Quote */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-gradient-to-r from-slate-900/70 via-slate-900/50 to-indigo-950/30 border border-slate-800/80 shadow-sm">
+            <div className="min-w-0">
+              {quote ? (
+                <>
                   <p className="text-xs sm:text-sm font-medium italic text-slate-200 leading-relaxed">
                     “{quote.text}”
                   </p>
                   <p className="text-[11px] font-semibold text-cyan-400/80 mt-0.5">
                     — {quote.author}
                   </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setQuoteIndex((prev) => pickRandomQuoteIndex(prev))}
-                  className="shrink-0 p-1.5 rounded-xl bg-slate-950/60 hover:bg-slate-900 text-slate-400 hover:text-cyan-400 border border-slate-800 transition-all active:scale-95 cursor-pointer"
-                  title="New quote"
-                  aria-label="New motivational quote"
-                >
-                  <ResetIcon />
-                </button>
-              </div>
-            )
-          })()}
+                </>
+              ) : (
+                <p className="text-xs italic text-slate-400 animate-pulse">
+                  Loading fresh quote...
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadNewQuote(quote?.text)}
+              disabled={loadingQuote}
+              className={`shrink-0 p-1.5 rounded-xl bg-slate-950/60 hover:bg-slate-900 text-slate-400 hover:text-cyan-400 border border-slate-800 transition-all active:scale-95 cursor-pointer ${
+                loadingQuote ? 'animate-spin text-cyan-400' : ''
+              }`}
+              title="Fetch new quote"
+              aria-label="Fetch new motivational quote"
+            >
+              <ResetIcon />
+            </button>
+          </div>
 
           {/* Timeline: anchors + tasks interleaved */}
           <div className="relative pl-6 ml-4 border-l-2 border-dashed border-slate-800 space-y-6">

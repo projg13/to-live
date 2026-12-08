@@ -3,7 +3,7 @@ export interface MotivationalQuote {
   author: string
 }
 
-/** Curated quotes shown above the daily schedule timeline. */
+/** Curated offline fallback quotes shown if live quote APIs are unreachable. */
 export const MOTIVATIONAL_QUOTES: readonly MotivationalQuote[] = [
   { text: 'How we spend our days is, of course, how we spend our lives.', author: 'Annie Dillard' },
   { text: 'You do not rise to the level of your goals. You fall to the level of your systems.', author: 'James Clear' },
@@ -27,13 +27,79 @@ export const MOTIVATIONAL_QUOTES: readonly MotivationalQuote[] = [
   { text: 'Simplicity is about subtracting the obvious and adding the meaningful.', author: 'John Maeda' },
 ]
 
-/** Pick a random quote index, avoiding `excludeIndex` when multiple quotes exist. */
-export function pickRandomQuoteIndex(excludeIndex?: number): number {
-  const count = MOTIVATIONAL_QUOTES.length
-  if (count <= 1) return 0
-  let next = Math.floor(Math.random() * count)
-  while (next === excludeIndex) {
-    next = Math.floor(Math.random() * count)
+function pickFallbackQuote(excludeText?: string): MotivationalQuote {
+  const candidates = excludeText
+    ? MOTIVATIONAL_QUOTES.filter((q) => q.text !== excludeText)
+    : MOTIVATIONAL_QUOTES
+  const pool = candidates.length > 0 ? candidates : MOTIVATIONAL_QUOTES
+  return pool[Math.floor(Math.random() * pool.length)]
+}
+
+type QuoteFetcher = (signal: AbortSignal) => Promise<MotivationalQuote | null>
+
+function normalizeQuote(text: unknown, author: unknown): MotivationalQuote | null {
+  if (typeof text !== 'string') return null
+  const cleanText = text.trim()
+  if (!cleanText || cleanText.length > 260) return null
+  const cleanAuthor = typeof author === 'string' && author.trim() ? author.trim() : 'Unknown'
+  return { text: cleanText, author: cleanAuthor }
+}
+
+const fetchStoicQuote: QuoteFetcher = async (signal) => {
+  const res = await fetch('https://www.stoic-quotes.com/api/quote', {
+    cache: 'no-store',
+    signal,
+  })
+  if (!res.ok) return null
+  const data = (await res.json()) as { text?: unknown; author?: unknown }
+  return normalizeQuote(data?.text, data?.author)
+}
+
+const fetchDummyJsonQuote: QuoteFetcher = async (signal) => {
+  const res = await fetch('https://dummyjson.com/quotes/random', {
+    cache: 'no-store',
+    signal,
+  })
+  if (!res.ok) return null
+  const data = (await res.json()) as { quote?: unknown; author?: unknown }
+  return normalizeQuote(data?.quote, data?.author)
+}
+
+const QUOTE_PROVIDERS: readonly QuoteFetcher[] = [fetchStoicQuote, fetchDummyJsonQuote]
+
+/**
+ * Fetch a fresh motivational quote from live CORS-enabled HTTPS APIs,
+ * alternating providers and falling back to the local curated list if offline.
+ */
+export async function fetchLiveQuote(
+  excludeText?: string,
+  externalSignal?: AbortSignal
+): Promise<MotivationalQuote> {
+  const startIdx = Math.floor(Math.random() * QUOTE_PROVIDERS.length)
+  const ordered = [
+    QUOTE_PROVIDERS[startIdx],
+    ...QUOTE_PROVIDERS.filter((_, i) => i !== startIdx),
+  ]
+
+  for (const fetchFromProvider of ordered) {
+    if (externalSignal?.aborted) break
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 4500)
+    const onExternalAbort = () => controller.abort()
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
+
+    try {
+      const quote = await fetchFromProvider(controller.signal)
+      if (quote && quote.text !== excludeText) {
+        return quote
+      }
+    } catch {
+      // Try next provider or fallback
+    } finally {
+      clearTimeout(timeoutId)
+      externalSignal?.removeEventListener('abort', onExternalAbort)
+    }
   }
-  return next
+
+  return pickFallbackQuote(excludeText)
 }
