@@ -38,6 +38,7 @@ import {
   addAdhocTask,
   commitTask,
   confirmAnchor,
+  createAdhocFromTask,
   getSchedule,
   goToPin,
   listScheduleOverview,
@@ -586,6 +587,34 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     async (args) => runWrite((slices) => addAdhocTask(slices, args))
+  )
+
+  server.registerTool(
+    'create_adhoc_from_task',
+    {
+      title: 'Create Ad-hoc Task from Existing Task',
+      description:
+        'Convert/clone an existing Task template (matching UI "Fill from Task Template") or active scheduled item ("Clone as ad-hoc") into a one-off ad-hoc task.',
+      inputSchema: {
+        taskId: z.string().min(1).optional(),
+        taskTitle: z.string().min(1).optional(),
+        instanceKey: z.string().min(1).optional(),
+        startTime: timeInputSchema
+          .optional()
+          .describe('Optional start time; defaults to now for today or item start time when cloning'),
+        title: z.string().min(1).optional().describe('Optional title override'),
+        durationMinutes: z.number().positive().optional(),
+        weight: z.number().optional(),
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        sourceDayOffset: z.number().int().min(0).max(6).optional(),
+        fixedEndTime: z
+          .union([z.string().min(1), z.number().min(0).max(2880)])
+          .optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => createAdhocFromTask(slices, args))
   )
 
   server.registerTool(

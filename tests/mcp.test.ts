@@ -14,6 +14,7 @@ import {
   addAdhocTask,
   commitTask,
   confirmAnchor,
+  createAdhocFromTask,
   getSchedule,
   goToPin,
   listScheduleOverview,
@@ -198,12 +199,13 @@ test('MCP protocol server handles AppSnapshot format end-to-end', async () => {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
 
       const { tools } = await client.listTools()
-      assert.equal(tools.length, 34)
+      assert.equal(tools.length, 35)
       assert.ok(tools.some((t) => t.name === 'reorder_routine_tasks'))
       assert.ok(tools.some((t) => t.name === 'get_schedule'))
       assert.ok(tools.some((t) => t.name === 'confirm_anchor'))
       assert.ok(tools.some((t) => t.name === 'recalculate_schedule'))
       assert.ok(tools.some((t) => t.name === 'go_to_pin'))
+      assert.ok(tools.some((t) => t.name === 'create_adhoc_from_task'))
 
       const tRes = await client.callTool({
         name: 'create_task',
@@ -404,6 +406,29 @@ test('scheduleOps solves daily schedule and mutates execution state cleanly', as
 
     removeAdhocTask(slices, { adhocId: addedAdhoc.adhocTask.id })
     assert.equal(slices.scheduler.state.adhocTasks.length, 0)
+
+    const fromTpl = createAdhocFromTask(slices, {
+      taskTitle: 'Morning Reading',
+      startTime: '14:00',
+      dayOffset: 1,
+    })
+    assert.equal(fromTpl.sourceKind, 'task-template')
+    assert.equal(fromTpl.adhocTask.title, 'Morning Reading')
+    assert.equal(fromTpl.adhocTask.durationMinutes, 30)
+    assert.equal(fromTpl.adhocTask.day, 1)
+
+    const scheduledTarget = afterAdhoc.days[0].items.find((i) => i.title === 'Morning Reading')
+    assert.ok(scheduledTarget)
+    const clonedFromSched = createAdhocFromTask(slices, {
+      instanceKey: scheduledTarget.instanceKey,
+      startTime: '16:00',
+    })
+    assert.equal(clonedFromSched.sourceKind, 'scheduled-item')
+    assert.equal(clonedFromSched.adhocTask.title, 'Morning Reading (ad-hoc)')
+    assert.equal(clonedFromSched.adhocTask.startTime, 960)
+
+    removeAdhocTask(slices, { adhocId: fromTpl.adhocTask.id })
+    removeAdhocTask(slices, { adhocId: clonedFromSched.adhocTask.id })
 
     const confirmed = confirmAnchor(slices, { anchorName: 'Wake', actualTime: '7:30 AM', dayOffset: 0 })
     assert.equal(confirmed.actualTimeMinutes, 450)
@@ -625,7 +650,7 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         await listToolsRes.text(),
         listToolsRes.headers.get('content-type')
       ) as { result: { tools: Array<{ name: string }> } }
-      assert.equal(listJson.result.tools.length, 34)
+      assert.equal(listJson.result.tools.length, 35)
 
       const createTaskRes = await fetch(`${publicUrl}/mcp`, {
         method: 'POST',

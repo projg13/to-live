@@ -354,6 +354,123 @@ export function addAdhocTask(
   }
 }
 
+export function createAdhocFromTask(
+  slices: DomainSlices,
+  input: {
+    taskId?: string
+    taskTitle?: string
+    instanceKey?: string
+    startTime?: string | number
+    title?: string
+    durationMinutes?: number
+    weight?: number
+    dayOffset?: number
+    sourceDayOffset?: number
+    fixedEndTime?: string | number
+    timezone?: string
+  }
+) {
+  if (!input.instanceKey && !input.taskId && !input.taskTitle) {
+    throw new Error('Provide taskId, taskTitle, or instanceKey to create an ad-hoc task from a task')
+  }
+
+  const targetDay = input.dayOffset ?? 0
+  const sourceDay = input.sourceDayOffset ?? targetDay
+  let resolvedItem: ScheduledItem | undefined
+
+  const matchTaskTemplate = () => {
+    if (input.taskId) {
+      const byId = slices.tasks.state.tasks.find((t) => t.id === input.taskId)
+      if (byId) return byId
+    }
+    if (input.taskTitle) {
+      const q = input.taskTitle.trim().toLowerCase()
+      return (
+        slices.tasks.state.tasks.find((t) => t.title.toLowerCase() === q) ??
+        slices.tasks.state.tasks.find((t) => t.title.toLowerCase().includes(q))
+      )
+    }
+    return undefined
+  }
+
+  const tpl = input.instanceKey ? undefined : matchTaskTemplate()
+
+  if (!tpl) {
+    const needsClock = sourceDay === 0 && slices.scheduler.state.debugTimeOverride === null
+    const nowInfo = getNowInTimezone(input.timezone)
+    const baseDate = slices.scheduler.state.debugDateOverride || nowInfo.dateStr
+    const refMinutes = needsClock
+      ? nowInfo.minutes
+      : sourceDay === 0
+      ? (slices.scheduler.state.debugTimeOverride ?? 0)
+      : -1
+    const solved = solveDayAt(slices, sourceDay, baseDate, refMinutes)
+
+    if (input.instanceKey) {
+      resolvedItem = solved.items.find((i) => i.instanceKey === input.instanceKey)
+    } else if (input.taskId) {
+      resolvedItem = solved.items.find((i) => i.taskId === input.taskId)
+    } else if (input.taskTitle) {
+      const q = input.taskTitle.trim().toLowerCase()
+      resolvedItem =
+        solved.items.find((i) => i.title.toLowerCase() === q) ??
+        solved.items.find((i) => i.title.toLowerCase().includes(q))
+    }
+
+    if (!resolvedItem) {
+      throw new Error(
+        `No task template or scheduled item matched "${input.instanceKey ?? input.taskTitle ?? input.taskId}"`
+      )
+    }
+  }
+
+  let startTimeInput: string | number
+  if (input.startTime !== undefined) {
+    startTimeInput = input.startTime
+  } else if (resolvedItem && targetDay > 0) {
+    startTimeInput = resolvedItem.startMinutes
+  } else if (targetDay === 0) {
+    startTimeInput =
+      slices.scheduler.state.debugTimeOverride ?? getNowInTimezone(input.timezone).minutes
+  } else {
+    throw new Error(
+      'startTime is required when creating an ad-hoc task from a template on a future day (dayOffset > 0)'
+    )
+  }
+
+  const derivedTitle =
+    input.title?.trim() ||
+    (tpl ? tpl.title : `${resolvedItem!.title} (ad-hoc)`)
+  const derivedDuration =
+    input.durationMinutes ??
+    (tpl ? tpl.durationMinutes || 30 : Math.max(1, resolvedItem!.endMinutes - resolvedItem!.startMinutes))
+  const derivedWeight =
+    input.weight ??
+    (tpl ? (tpl.weight || 100) * 2 : Math.round(resolvedItem!.weight))
+  const derivedFixedEnd =
+    input.fixedEndTime !== undefined
+      ? input.fixedEndTime
+      : tpl?.knobs?.hasFixedEndTime && tpl.fixedEndTime !== undefined
+      ? tpl.fixedEndTime
+      : undefined
+
+  const created = addAdhocTask(slices, {
+    title: derivedTitle,
+    startTime: startTimeInput,
+    durationMinutes: derivedDuration,
+    weight: derivedWeight,
+    dayOffset: targetDay,
+    ...(derivedFixedEnd !== undefined ? { fixedEndTime: derivedFixedEnd } : {}),
+  })
+
+  return {
+    ...created,
+    sourceKind: tpl ? ('task-template' as const) : ('scheduled-item' as const),
+    sourceId: tpl ? tpl.id : resolvedItem!.instanceKey,
+    commitMessage: `create ad-hoc task "${created.adhocTask.title}" from ${tpl ? 'template' : 'scheduled item'}`,
+  }
+}
+
 export function updateAdhocTask(
   slices: DomainSlices,
   input: {
