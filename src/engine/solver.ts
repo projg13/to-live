@@ -376,7 +376,15 @@ export function solveDay<S = undefined>(
 
       routineCands.sort((a, b) => {
         if (a.anchorTime !== b.anchorTime) return a.anchorTime - b.anchorTime
-        return b.initialWeight - a.initialWeight
+        if (b.initialWeight !== a.initialWeight) return b.initialWeight - a.initialWeight
+        if (routine.taskOrder && routine.taskOrder.length > 0) {
+          const ai = routine.taskOrder.indexOf(a.task.id)
+          const bi = routine.taskOrder.indexOf(b.task.id)
+          if (ai !== -1 && bi !== -1) return ai - bi
+          if (ai !== -1) return -1
+          if (bi !== -1) return 1
+        }
+        return 0
       })
 
       // Topological fixup on routineCands within the same anchor

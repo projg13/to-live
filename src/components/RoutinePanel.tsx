@@ -141,6 +141,7 @@ function RoutinePanel() {
                       name: `${routine.name} (copy)`,
                       blockConfigs: routine.blockConfigs.map((bc) => ({ ...bc })),
                       taskConfigs: routine.taskConfigs?.map((tc) => ({ ...tc })),
+                      taskOrder: routine.taskOrder ? [...routine.taskOrder] : undefined,
                     })
                   }
                   className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-800 hover:text-cyan-400 transition-all cursor-pointer"
@@ -200,11 +201,16 @@ function RoutineEditor({
   const [baseWeight, setBaseWeight] = useState<number | ''>(initial?.baseWeight ?? '')
   const [blockConfigs, setBlockConfigs] = useState<RoutineBlockConfig[]>(initial?.blockConfigs ?? [])
   const [taskConfigs, setTaskConfigs] = useState<RoutineTaskConfig[]>(initial?.taskConfigs ?? [])
+  const [taskOrder, setTaskOrder] = useState<string[]>(initial?.taskOrder ?? [])
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null)
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null)
+  const [dragOverTaskId, setDragOverTaskId] = useState<string | null>(null)
+  const [autoWeightOnReorder, setAutoWeightOnReorder] = useState(true)
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
   const [sequencerId, setSequencerId] = useState(initial?.sequencerId ?? '')
 
-  // Ordered task list from selected blocks (preserving block & entry structural order)
-  const orderedRoutineTasks: {
+  // Fetch all tasks across attached blocks, then sort by user-adjusted taskOrder (new tasks keep block invocation order)
+  const fetchedRoutineTasks: {
     taskId: string
     blockId: string
     blockName: string
@@ -222,7 +228,7 @@ function RoutineEditor({
     for (const entry of sortedEntries) {
       if (seenTaskIds.has(entry.taskId)) continue
       seenTaskIds.add(entry.taskId)
-      orderedRoutineTasks.push({
+      fetchedRoutineTasks.push({
         taskId: entry.taskId,
         blockId: b.id,
         blockName: b.name,
@@ -234,14 +240,28 @@ function RoutineEditor({
     }
   }
 
+  const orderIndexMap = new Map<string, number>()
+  taskOrder.forEach((id, i) => orderIndexMap.set(id, i))
+
+  const orderedRoutineTasks = [...fetchedRoutineTasks].sort((a, b) => {
+    const ai = orderIndexMap.get(a.taskId)
+    const bi = orderIndexMap.get(b.taskId)
+    if (ai !== undefined && bi !== undefined) return ai - bi
+    if (ai !== undefined) return -1
+    if (bi !== undefined) return 1
+    return 0
+  })
+
   const handleSave = () => {
     if (!name.trim()) return
+    const activeOrder = orderedRoutineTasks.map((t) => t.taskId)
     onSave({
       id: initial?.id ?? crypto.randomUUID(),
       name: name.trim(),
       baseWeight: typeof baseWeight === 'number' && baseWeight >= 0 ? baseWeight : undefined,
       blockConfigs,
       taskConfigs: taskConfigs.length > 0 ? taskConfigs : undefined,
+      taskOrder: taskOrder.length > 0 && activeOrder.length > 0 ? activeOrder : undefined,
       sequencerId: sequencerId.trim() ? sequencerId.trim() : undefined,
       enabled,
     })
@@ -270,24 +290,61 @@ function RoutineEditor({
     }
   }
 
-  // Auto-assign descending relative weights (+25, +20, +15, ...) in block/DAG order so structural hierarchy is preserved
-  const autoStructureRelativeWeights = () => {
-    const total = orderedRoutineTasks.length
+  // Assign descending relative weights (+25, +20, +15, ...) matching the ordered task list
+  const applyRelativeWeightsForOrder = (orderedIds: string[]) => {
+    const total = orderedIds.length
     if (total === 0) return
-    const nextConfigs = [...taskConfigs]
-    orderedRoutineTasks.forEach((item, index) => {
-      const stepOffset = (total - 1 - index) * 5
-      const existing = nextConfigs.find((tc) => tc.taskId === item.taskId)
-      if (existing) {
-        existing.relativeWeight = stepOffset
-      } else {
-        nextConfigs.push({ taskId: item.taskId, relativeWeight: stepOffset })
-      }
+    setTaskConfigs((prev) => {
+      const byId = new Map(prev.map((tc) => [tc.taskId, tc]))
+      const next = [...prev]
+      orderedIds.forEach((taskId, index) => {
+        const stepOffset = (total - 1 - index) * 5
+        const existing = byId.get(taskId)
+        if (existing) {
+          const idx = next.findIndex((tc) => tc.taskId === taskId)
+          if (idx !== -1) {
+            next[idx] = { ...existing, relativeWeight: stepOffset }
+          }
+        } else {
+          next.push({ taskId, relativeWeight: stepOffset })
+        }
+      })
+      return next
     })
-    setTaskConfigs(nextConfigs)
   }
 
-  const effectiveRoutineBase = typeof baseWeight === 'number' ? baseWeight : 100
+  const autoStructureRelativeWeights = () => {
+    applyRelativeWeightsForOrder(orderedRoutineTasks.map((t) => t.taskId))
+  }
+
+  const commitTaskOrder = (nextIds: string[]) => {
+    setTaskOrder(nextIds)
+    if (autoWeightOnReorder) {
+      applyRelativeWeightsForOrder(nextIds)
+    }
+  }
+
+  const moveTaskById = (fromId: string, toId: string) => {
+    if (fromId === toId) return
+    const currentIds = orderedRoutineTasks.map((t) => t.taskId)
+    const fromIdx = currentIds.indexOf(fromId)
+    const toIdx = currentIds.indexOf(toId)
+    if (fromIdx === -1 || toIdx === -1) return
+    const nextIds = [...currentIds]
+    const [moved] = nextIds.splice(fromIdx, 1)
+    nextIds.splice(toIdx, 0, moved)
+    commitTaskOrder(nextIds)
+  }
+
+  const moveTaskByOffset = (index: number, delta: -1 | 1) => {
+    const currentIds = orderedRoutineTasks.map((t) => t.taskId)
+    const targetIdx = index + delta
+    if (targetIdx < 0 || targetIdx >= currentIds.length) return
+    const nextIds = [...currentIds]
+    const [moved] = nextIds.splice(index, 1)
+    nextIds.splice(targetIdx, 0, moved)
+    commitTaskOrder(nextIds)
+  }
 
   return (
     <div className="space-y-4">
@@ -467,27 +524,56 @@ function RoutineEditor({
           })()}
       </div>
 
-      {/* Inline Customized Tasks Over Templates */}
+      {/* Two-Layer Task Order & Customization List */}
       {orderedRoutineTasks.length > 0 && (
         <div className="space-y-3 pl-3.5 border-l-2 border-cyan-500/70 bg-slate-900/15 p-3.5 rounded-2xl">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
               <span className="text-xs font-bold text-slate-200 uppercase tracking-wider block">
-                Customized Tasks Over Template ({orderedRoutineTasks.length})
+                Routine Tasks ({orderedRoutineTasks.length})
               </span>
               <span className="text-[10px] text-slate-400">
-                Each task inherits its name from the Task Template and customizes duration, relative weight, start/end window, and expiry here.
+                Drag tasks to adjust order across blocks. Click a task to expand and edit its fields.
               </span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAutoWeightOnReorder((v) => !v)}
+                className={`text-[10px] px-2.5 py-1 rounded-lg border transition-all cursor-pointer font-bold ${
+                  autoWeightOnReorder
+                    ? 'border-emerald-700/50 bg-emerald-950/35 text-emerald-300'
+                    : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200'
+                }`}
+                title="Automatically assign descending relative weights whenever you drag or move a task"
+              >
+                {autoWeightOnReorder ? '✓ Auto-Weight on Drop' : 'Auto-Weight on Drop: OFF'}
+              </button>
+
               <button
                 type="button"
                 onClick={autoStructureRelativeWeights}
                 className="text-[10px] px-2.5 py-1 rounded-lg border border-amber-700/40 bg-amber-950/30 text-amber-300 hover:bg-amber-900/40 transition-all cursor-pointer font-bold"
-                title="Automatically assign descending relative weights (+25, +20, +15...) in block order so structure is maintained"
+                title="Assign descending relative weights (+25, +20, +15...) matching the current task order"
               >
-                ⚡ Auto-Structure Relative Weights
+                ⚡ Apply Relative Weights
               </button>
+
+              {taskOrder.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTaskOrder([])
+                    if (autoWeightOnReorder) {
+                      applyRelativeWeightsForOrder(fetchedRoutineTasks.map((t) => t.taskId))
+                    }
+                  }}
+                  className="text-[10px] px-2 py-1 rounded-lg border border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200 transition-all cursor-pointer font-bold"
+                  title="Restore initial block invocation order"
+                >
+                  ↺ Block Order
+                </button>
+              )}
 
               {/* Populate Ideal Times from a template */}
               <select
@@ -543,7 +629,7 @@ function RoutineEditor({
             </div>
           </div>
 
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
             {orderedRoutineTasks.map((item, idx) => {
               const { taskId, blockName, anchorName, isBackground, requires } = item
               const task = tasks.find((t) => t.id === taskId)
@@ -551,6 +637,7 @@ function RoutineEditor({
               const config = taskConfigs.find((tc) => tc.taskId === taskId)
 
               const templateDur = task.durationMinutes || 30
+              const effectiveDur = config?.durationMinutes ?? templateDur
               const templateMin = task.minDurationMinutes ?? templateDur
               const baseW = typeof baseWeight === 'number' ? baseWeight : (task.weight || 100)
               const relW = config?.relativeWeight ?? 0
@@ -558,28 +645,76 @@ function RoutineEditor({
               const hasSlotCurves = Boolean(
                 config?.slotWeights && Object.keys(config.slotWeights).length > 0
               )
+              const isExpanded = expandedTaskId === taskId
+              const isDragging = draggedTaskId === taskId
+              const isDragTarget = dragOverTaskId === taskId && draggedTaskId !== taskId
 
               return (
                 <div
                   key={taskId}
-                  className="bg-slate-950/90 border border-slate-800 p-3.5 rounded-xl space-y-3"
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    e.dataTransfer.dropEffect = 'move'
+                    if (dragOverTaskId !== taskId) setDragOverTaskId(taskId)
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTaskId === taskId) setDragOverTaskId(null)
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    const fromId = draggedTaskId || e.dataTransfer.getData('text/plain')
+                    if (fromId) moveTaskById(fromId, taskId)
+                    setDraggedTaskId(null)
+                    setDragOverTaskId(null)
+                  }}
+                  className={`rounded-xl border transition-all ${
+                    isDragging
+                      ? 'opacity-45 border-cyan-500/70 bg-slate-950/60'
+                      : isDragTarget
+                        ? 'border-cyan-400 ring-2 ring-cyan-500/30 bg-cyan-950/20'
+                        : isExpanded
+                          ? 'bg-slate-950/95 border-cyan-700/60 shadow-md shadow-cyan-950/20'
+                          : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                  }`}
                 >
-                  {/* Header: Order + Template Name + Effective Hierarchical Weight */}
-                  <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-800/80 pb-2">
-                    <div className="flex items-center gap-2 flex-wrap">
+                  {/* Layer 1: Compact Draggable Task Row (Click to Expand/Collapse Layer 2) */}
+                  <div
+                    draggable
+                    onDragStart={(e) => {
+                      setDraggedTaskId(taskId)
+                      e.dataTransfer.effectAllowed = 'move'
+                      e.dataTransfer.setData('text/plain', taskId)
+                    }}
+                    onDragEnd={() => {
+                      setDraggedTaskId(null)
+                      setDragOverTaskId(null)
+                    }}
+                    onClick={() => setExpandedTaskId(isExpanded ? null : taskId)}
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer select-none"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                      <span
+                        className="text-slate-500 hover:text-cyan-400 cursor-grab active:cursor-grabbing px-0.5 font-mono text-xs"
+                        title="Drag to reorder"
+                      >
+                        ⋮⋮
+                      </span>
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
                         #{idx + 1}
                       </span>
-                      <span className="text-xs font-bold text-slate-100 tracking-wide">
+                      <span className="text-xs font-bold text-slate-100 tracking-wide truncate">
                         {config?.titleOverride || task.title}
                       </span>
                       {config?.titleOverride && (
-                        <span className="text-[10px] text-slate-500">
+                        <span className="text-[10px] text-slate-500 truncate">
                           (tpl: {task.title})
                         </span>
                       )}
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-400">
                         📦 {blockName} · ⚓ {anchorName}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">
+                        {effectiveDur}m
                       </span>
                       {isBackground && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-950/40 border border-purple-800/40 text-purple-300">
@@ -588,15 +723,36 @@ function RoutineEditor({
                       )}
                       {requires && requires.length > 0 && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950/40 border border-amber-800/40 text-amber-300">
-                          after {requires.length} parent(s)
+                          after {requires.length}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div
+                      className="flex items-center gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/40 border border-cyan-900/40 text-cyan-300">
-                        ⚡ Eff W: {effectiveFlatW} ({effectiveRoutineBase} {relW >= 0 ? `+ ${relW}` : `- ${Math.abs(relW)}`})
+                        ⚡ W: {effectiveFlatW} ({baseW} {relW >= 0 ? `+ ${relW}` : `- ${Math.abs(relW)}`}){hasSlotCurves ? ' · curve' : ''}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => moveTaskByOffset(idx, -1)}
+                        disabled={idx === 0}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        title="Move up"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveTaskByOffset(idx, 1)}
+                        disabled={idx === orderedRoutineTasks.length - 1}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        title="Move down"
+                      >
+                        ↓
+                      </button>
                       {config && (
                         <button
                           type="button"
@@ -607,8 +763,20 @@ function RoutineEditor({
                           Reset
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setExpandedTaskId(isExpanded ? null : taskId)}
+                        className="px-1.5 py-0.5 rounded text-xs text-slate-400 hover:text-cyan-300 cursor-pointer"
+                        title={isExpanded ? 'Collapse fields' : 'Expand fields'}
+                      >
+                        {isExpanded ? '▾' : '▸'}
+                      </button>
                     </div>
                   </div>
+
+                  {/* Layer 2: Expanded Customization Fields (only shown for selected task) */}
+                  {isExpanded && (
+                    <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-800/80 space-y-3">
 
                   {/* Row 1: Duration Override, Min Floor Override, Relative Weight, Custom Label */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
@@ -981,6 +1149,8 @@ function RoutineEditor({
                       )
                     })}
                   </div>
+                    </div>
+                  )}
                 </div>
               )
             })}

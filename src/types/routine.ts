@@ -67,6 +67,9 @@ export interface Routine {
   // Per-task overrides over Task template defaults
   taskConfigs?: RoutineTaskConfig[]
 
+  // Custom task display & priority order across attached blocks
+  taskOrder?: string[]
+
   // Patch 0004: Optional RoutineSequencer plugin ID attached at the Routine level
   sequencerId?: string
 
