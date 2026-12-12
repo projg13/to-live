@@ -123,7 +123,7 @@ function setHtmlSecurityHeaders(res: Response): void {
   res.setHeader('Referrer-Policy', 'no-referrer')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none';"
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none';"
   )
 }
 
@@ -173,7 +173,7 @@ function renderConsentPage(params: {
     <form method="post" action="/authorize/approve">
       <input type="hidden" name="pendingAuth" value="${safePending}" />
       <label for="passcode">Passphrase</label>
-      <input id="passcode" name="passcode" type="password" autocomplete="current-password" required autofocus />
+      <input id="passcode" name="passcode" type="password" autocomplete="off" required autofocus />
       <button type="submit">Authorize Access</button>
     </form>
   </div>
@@ -455,7 +455,7 @@ export function createStatelessOAuthProvider(config: StatelessOAuthConfig): {
   const handleAuthorizeApprove = async (req: Request, res: Response): Promise<void> => {
     const body = (req.body ?? {}) as { pendingAuth?: unknown; passcode?: unknown }
     const pendingToken = typeof body.pendingAuth === 'string' ? body.pendingAuth : ''
-    const submittedPasscode = typeof body.passcode === 'string' ? body.passcode : ''
+    const submittedPasscode = typeof body.passcode === 'string' ? body.passcode.trim() : ''
 
     const pending = verifyToken<PendingAuthPayload>(config.authSecret, 'pa1', pendingToken)
     const nowSec = Math.floor(Date.now() / 1000)

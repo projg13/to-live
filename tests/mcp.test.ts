@@ -509,6 +509,11 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
 
       const authPageRes = await fetch(authUrl)
       assert.equal(authPageRes.status, 200)
+      const cspHeader = authPageRes.headers.get('content-security-policy') ?? ''
+      assert.ok(
+        !cspHeader.includes("form-action 'self';"),
+        `Expected CSP not to restrict form-action redirects, got: ${cspHeader}`
+      )
       const authHtml = await authPageRes.text()
       const match = /name="pendingAuth"\s+value="([^"]+)"/.exec(authHtml)
       assert.ok(match?.[1], 'Expected hidden pendingAuth token on consent page')
@@ -523,11 +528,11 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
       })
       assert.equal(wrongApproveRes.status, 401)
 
-      // Correct passcode -> 302 with code
+      // Correct passcode with accidental leading/trailing whitespace -> 302 with code
       const approveRes = await fetch(`${publicUrl}/authorize/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ pendingAuth, passcode }),
+        body: new URLSearchParams({ pendingAuth, passcode: ` ${passcode} ` }),
         redirect: 'manual',
       })
       assert.equal(approveRes.status, 302)
