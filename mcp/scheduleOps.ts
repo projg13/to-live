@@ -186,7 +186,7 @@ function solveDayAt(
       dayIndex,
       dateStr,
       dayOfWeek,
-      nowMinutes: dayIndex === 0 ? nowMinutes : 0,
+      nowMinutes: dayIndex === 0 ? nowMinutes : -1,
       overflowCutoff,
       lastDoneAt: sched.lastDoneAt[dayIndex],
     },
@@ -253,20 +253,28 @@ export function getSchedule(
     timezone?: string
   } = {}
 ) {
-  const nowInfo = getNowInTimezone(input.timezone)
-  const baseDate = input.date?.trim() || slices.scheduler.state.debugDateOverride || nowInfo.dateStr
-  const nowMinutes =
-    input.timeMinutes !== undefined
-      ? parseTimeToMinutes(input.timeMinutes)
-      : (slices.scheduler.state.debugTimeOverride ?? nowInfo.minutes)
-
   const startOffset = input.dayOffset ?? 0
   const count = Math.min(7, Math.max(1, input.daysCount ?? 1))
+
+  const explicitDate = input.date?.trim() || slices.scheduler.state.debugDateOverride
+  const needsTodayDate = !explicitDate
+  const needsTodayMinutes = startOffset === 0
+  const nowInfo =
+    needsTodayDate || (needsTodayMinutes && input.timeMinutes === undefined && slices.scheduler.state.debugTimeOverride === null)
+      ? getNowInTimezone(input.timezone)
+      : null
+
+  const baseDate = explicitDate || nowInfo!.dateStr
+  const nowMinutes = needsTodayMinutes
+    ? input.timeMinutes !== undefined
+      ? parseTimeToMinutes(input.timeMinutes)
+      : (slices.scheduler.state.debugTimeOverride ?? nowInfo!.minutes)
+    : -1
 
   const days = []
   for (let i = 0; i < count; i++) {
     const dayIdx = startOffset + i
-    const solved = solveDayAt(slices, dayIdx, baseDate, nowMinutes)
+    const solved = solveDayAt(slices, dayIdx, baseDate, dayIdx === 0 ? nowMinutes : -1)
     const completedForDay = slices.scheduler.state.doneItems.filter((d) => d.day === dayIdx)
     days.push({
       dayOffset: dayIdx,
@@ -298,8 +306,8 @@ export function getSchedule(
 
   return {
     referenceDate: baseDate,
-    referenceTimeMinutes: nowMinutes,
-    referenceTimeFormatted: formatTime(nowMinutes),
+    referenceTimeMinutes: startOffset === 0 ? nowMinutes : null,
+    referenceTimeFormatted: startOffset === 0 ? formatTime(nowMinutes) : null,
     days,
   }
 }

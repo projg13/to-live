@@ -370,7 +370,18 @@ test('scheduleOps solves daily schedule and mutates execution state cleanly', as
       timezone: 'UTC',
     })
     assert.equal(initial.days.length, 1)
+    assert.equal(initial.referenceTimeMinutes, 420)
     assert.ok(initial.days[0].items.some((item) => item.title === 'Morning Reading'))
+
+    const tomorrowPreview = getSchedule(slices, {
+      dayOffset: 1,
+      date: '2026-12-12',
+      timezone: 'UTC',
+    })
+    assert.equal(tomorrowPreview.referenceTimeMinutes, null)
+    assert.equal(tomorrowPreview.referenceTimeFormatted, null)
+    assert.equal(tomorrowPreview.days[0].dayOffset, 1)
+    assert.ok(tomorrowPreview.days[0].items.some((item) => item.title === 'Morning Reading'))
 
     const overview = listScheduleOverview(slices)
     assert.equal(overview.dayPlans.length, 1)

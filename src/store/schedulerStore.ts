@@ -181,7 +181,7 @@ export const useSchedulerStore = create<SchedulerStore>()(
         for (let i = 0; i < 7; i++) {
           const dateStr = getDateStr(i, effectiveBaseDate)
           const dayOfWeek = getDayOfWeek(dateStr)
-          const nowMinutes = i === 0 ? resolvedNowMinutes : 0
+          const nowMinutes = i === 0 ? resolvedNowMinutes : -1
           const overflowCutoff = computeOverflowCutoff(i, effectiveContext)
 
           days.push(

@@ -137,12 +137,14 @@ function Dashboard() {
   const debugDateOverride = scheduler.debugDateOverride
   const setDebugDateOverride = scheduler.setDebugDateOverride
 
-  // Live clock — auto-updates every 30 seconds
+  // Live clock — auto-updates every 30 seconds only when viewing Today
   const [currentTime, setCurrentTime] = useState(getCurrentMinutes)
   useEffect(() => {
+    if (selectedDay !== 0) return
+    setCurrentTime(getCurrentMinutes())
     const timer = setInterval(() => setCurrentTime(getCurrentMinutes()), 30000)
     return () => clearInterval(timer)
-  }, [])
+  }, [selectedDay])
 
   // Virtual time: debug override or real clock
   const virtualTime = debugTimeOverride ?? currentTime
@@ -253,12 +255,20 @@ function Dashboard() {
             </div>
             <div>
               <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider">
-                {debugTimeOverride !== null ? 'Debug Time' : 'Current Time'}
+                {selectedDay > 0
+                  ? 'Future Day Preview'
+                  : debugTimeOverride !== null
+                  ? 'Debug Time'
+                  : 'Current Time'}
               </div>
               <div className={`font-mono text-2xl font-bold tracking-tight drop-shadow-[0_0_8px_rgba(34,211,238,0.25)] ${
-                debugTimeOverride !== null ? 'text-amber-400' : 'text-cyan-400'
+                selectedDay > 0
+                  ? 'text-indigo-300'
+                  : debugTimeOverride !== null
+                  ? 'text-amber-400'
+                  : 'text-cyan-400'
               }`}>
-                {formatTime(virtualTime)}
+                {selectedDay > 0 ? (daySchedule?.date ?? 'Full Day') : formatTime(virtualTime)}
               </div>
               {debugDateOverride && (
                 <div className="text-[10px] text-amber-400/70 font-mono font-bold mt-0.5">
@@ -637,7 +647,10 @@ function Dashboard() {
               const isDone = item.source === 'obligation'
                 ? obligationDoneTasks.some((dk) => dk.startsWith(item.instanceKey + ':'))
                 : scheduler.doneTasks.some((dk) => dk.startsWith(item.instanceKey + ':'))
-              const isCurrent = virtualTime >= item.startMinutes && virtualTime < item.endMinutes
+              const isCurrent =
+                selectedDay === 0 &&
+                virtualTime >= item.startMinutes &&
+                virtualTime < item.endMinutes
               const weightPct = Math.round((item.weight / maxWeight) * 100)
               const weightOffset = scheduler.weightOffsets[item.instanceKey] ?? 0
 
@@ -721,8 +734,8 @@ function Dashboard() {
                           </span>
                         )}
 
-                        {/* Read-only: time remaining + expiry remaining */}
-                        {(() => {
+                        {/* Read-only: time remaining + expiry remaining (Today only) */}
+                        {selectedDay === 0 && (() => {
                           const commitTime = scheduler.committedTasks[item.instanceKey]
                           const duration = item.endMinutes - item.startMinutes
                           // If committed, remaining = commitTime + duration - now
@@ -744,17 +757,23 @@ function Dashboard() {
                           )
                         })()}
                         {item.expiryTime !== undefined && (
-                          <span className={`text-[10px] font-mono font-bold tracking-wide px-1.5 py-0.5 rounded-md border ${
-                            item.expiryTime - virtualTime <= 15
-                              ? 'text-rose-400 bg-rose-950/20 border-rose-900/30'
-                              : item.expiryTime - virtualTime <= 60
-                                ? 'text-amber-400 bg-amber-950/20 border-amber-900/30'
-                                : 'text-slate-450 bg-slate-950/40 border-slate-850'
-                          }`}>
-                            ⏳ {item.expiryTime - virtualTime <= 0
-                              ? 'expired'
-                              : `${item.expiryTime - virtualTime}m left`}
-                          </span>
+                          selectedDay === 0 ? (
+                            <span className={`text-[10px] font-mono font-bold tracking-wide px-1.5 py-0.5 rounded-md border ${
+                              item.expiryTime - virtualTime <= 15
+                                ? 'text-rose-400 bg-rose-950/20 border-rose-900/30'
+                                : item.expiryTime - virtualTime <= 60
+                                  ? 'text-amber-400 bg-amber-950/20 border-amber-900/30'
+                                  : 'text-slate-450 bg-slate-950/40 border-slate-850'
+                            }`}>
+                              ⏳ {item.expiryTime - virtualTime <= 0
+                                ? 'expired'
+                                : `${item.expiryTime - virtualTime}m left`}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-mono font-bold tracking-wide px-1.5 py-0.5 rounded-md border text-slate-450 bg-slate-950/40 border-slate-850">
+                              ⏳ exp {formatTime(item.expiryTime)}
+                            </span>
+                          )
                         )}
                       </div>
 
