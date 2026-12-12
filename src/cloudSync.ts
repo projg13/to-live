@@ -63,7 +63,6 @@ interface RemoteStateResponse {
 }
 
 const PUSH_DEBOUNCE_MS = 1500
-const VERSION_POLL_INTERVAL_MS = 8000
 
 let currentStatus: CloudSyncStatus = {
   configured: false,
@@ -77,7 +76,6 @@ const listeners = new Set<(status: CloudSyncStatus) => void>()
 let isHydrating = false
 let syncInFlight: Promise<CloudSyncStatus> | null = null
 let pushTimer: ReturnType<typeof setTimeout> | null = null
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let lastSyncedSignature: string | null = null
 
 function emitStatus(next: Partial<CloudSyncStatus>): CloudSyncStatus {
@@ -464,46 +462,6 @@ function scheduleAutoPush(): void {
   }, PUSH_DEBOUNCE_MS)
 }
 
-async function checkVersionAndPullIfNeeded(): Promise<void> {
-  if (syncInFlight || document.visibilityState !== 'visible' || !navigator.onLine) return
-  const creds = getSyncCredentials()
-  if (!creds) return
-
-  try {
-    const res = await fetch(`${creds.apiUrl}/version`, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${creds.token}` },
-    })
-    if (res.status === 404) {
-      await syncWithCloud()
-      return
-    }
-    if (!res.ok) return
-    const meta = (await res.json()) as { version?: number }
-    const localVersion = useSettingsStore.getState().cloudLastVersion
-    if (typeof meta.version === 'number' && meta.version !== localVersion) {
-      await syncWithCloud()
-    }
-  } catch {
-    // Transient network error during background version check; next poll or online event retries.
-  }
-}
-
-function stopVersionPolling(): void {
-  if (pollTimer !== null) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-function refreshVersionPolling(): void {
-  stopVersionPolling()
-  if (document.visibilityState !== 'visible' || !getSyncCredentials()) return
-  pollTimer = setInterval(() => {
-    void checkVersionAndPullIfNeeded()
-  }, VERSION_POLL_INTERVAL_MS)
-}
-
 /** Initializes background cloud auto-sync subscriptions and lifecycle listeners. */
 export function initCloudSync(): () => void {
   lastSyncedSignature = computeLocalSignature()
@@ -522,7 +480,6 @@ export function initCloudSync(): () => void {
       prevUrl = state.cloudSyncUrl
       prevToken = state.cloudSyncToken
       emitStatus(getCloudSyncStatus())
-      refreshVersionPolling()
       if (getSyncCredentials()) {
         void syncWithCloud()
       }
@@ -530,14 +487,12 @@ export function initCloudSync(): () => void {
   })
 
   const onVisibilityChange = () => {
-    refreshVersionPolling()
     if (document.visibilityState === 'visible' && getSyncCredentials()) {
       void syncWithCloud()
     }
   }
 
   const onOnline = () => {
-    refreshVersionPolling()
     if (getSyncCredentials()) {
       void syncWithCloud()
     }
@@ -546,7 +501,6 @@ export function initCloudSync(): () => void {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('online', onOnline)
 
-  refreshVersionPolling()
   if (getSyncCredentials()) {
     void syncWithCloud()
   }
@@ -556,7 +510,6 @@ export function initCloudSync(): () => void {
       clearTimeout(pushTimer)
       pushTimer = null
     }
-    stopVersionPolling()
     for (const unsub of unsubscribers) {
       unsub()
     }

@@ -10,6 +10,7 @@ interface SettingsState {
   cloudSyncToken: string
   cloudLastVersion: number
   cloudLastSyncAt: string
+  defaultHideDone: boolean
   setGithubOwner: (owner: string) => void
   setGithubRepo: (repo: string) => void
   setGithubToken: (token: string) => void
@@ -17,6 +18,7 @@ interface SettingsState {
   setCloudSyncUrl: (url: string) => void
   setCloudSyncToken: (token: string) => void
   setCloudSyncMeta: (version: number, syncedAt: string) => void
+  setDefaultHideDone: (hideDone: boolean) => void
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -30,6 +32,7 @@ export const useSettingsStore = create<SettingsState>()(
       cloudSyncToken: '',
       cloudLastVersion: 0,
       cloudLastSyncAt: '',
+      defaultHideDone: true,
       setGithubOwner: (githubOwner) => set({ githubOwner }),
       setGithubRepo: (githubRepo) => set({ githubRepo }),
       setGithubToken: (githubToken) => set({ githubToken }),
@@ -38,6 +41,7 @@ export const useSettingsStore = create<SettingsState>()(
       setCloudSyncToken: (cloudSyncToken) => set({ cloudSyncToken }),
       setCloudSyncMeta: (cloudLastVersion, cloudLastSyncAt) =>
         set({ cloudLastVersion, cloudLastSyncAt }),
+      setDefaultHideDone: (defaultHideDone) => set({ defaultHideDone }),
     }),
     { name: 'to-live-settings' }
   )

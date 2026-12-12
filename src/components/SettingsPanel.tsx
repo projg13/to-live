@@ -20,11 +20,13 @@ function SettingsPanel() {
     lastSnapshotAt,
     cloudSyncUrl,
     cloudSyncToken,
+    defaultHideDone = true,
     setGithubOwner,
     setGithubRepo,
     setGithubToken,
     setCloudSyncUrl,
     setCloudSyncToken,
+    setDefaultHideDone,
   } = useSettingsStore()
 
   const scheduler = useSchedulerStore()
@@ -125,7 +127,7 @@ function SettingsPanel() {
       <div className="space-y-4">
         <div className="border-b border-slate-800 pb-2">
           <h3 className="text-lg font-black tracking-wide text-slate-100">Schedule Controls</h3>
-          <p className="text-xs text-slate-400">Reset schedule, toggle debug mode.</p>
+          <p className="text-xs text-slate-400">Reset schedule, toggle debug mode, or set default completed task visibility.</p>
         </div>
         <div className="flex flex-wrap gap-3 bg-slate-950/20 p-5 border border-slate-800/80 rounded-2xl">
           <button
@@ -144,6 +146,29 @@ function SettingsPanel() {
           >
             🔍 {scheduler.debugMode ? 'Debug ON' : 'Debug OFF'}
           </button>
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/65 border border-slate-850">
+            <span className="text-xs font-semibold text-slate-400 mr-1">Default Done:</span>
+            <button
+              onClick={() => setDefaultHideDone(true)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                defaultHideDone
+                  ? 'bg-emerald-950/50 text-emerald-300 border border-emerald-700/50'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              Hide Done
+            </button>
+            <button
+              onClick={() => setDefaultHideDone(false)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                !defaultHideDone
+                  ? 'bg-cyan-950/50 text-cyan-300 border border-cyan-700/50'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              Show Done
+            </button>
+          </div>
         </div>
       </div>
 

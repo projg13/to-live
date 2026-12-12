@@ -133,7 +133,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
     },
     {
       instructions:
-        'You are connected to the shared to_live Cloud Run backend. Any write tool call immediately persists to the central cloud state (bumping version), and any open to_live web/PWA dashboard with Cloud Sync enabled automatically pulls and updates live within seconds.',
+        'You are connected to the shared to_live Cloud Run backend. Any write tool call immediately persists to the central cloud state (bumping version). Connected to_live dashboards sync on load/focus or when the user clicks Fetch/Sync on the dashboard.',
     }
   )
 
@@ -165,7 +165,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
           version,
           updatedAt,
           syncedToCloud: true,
-          syncNote: 'Saved to shared cloud state; connected to_live dashboards auto-sync live.',
+          syncNote: 'Saved to shared cloud state; available immediately via dashboard Sync/Fetch.',
           ...result,
         })
       } catch (err) {

@@ -7,8 +7,10 @@ import { useRoutineStore } from '../store/routineStore'
 import { useObligationStore } from '../store/obligationStore'
 import { useRecoveryStore } from '../store/recoveryStore'
 import { usePlannerStore } from '../store/plannerStore'
+import { useSettingsStore } from '../store/settingsStore'
 import { formatTime } from '../types/anchor'
 import { fetchLiveQuote, type MotivationalQuote } from '../quotes'
+import { subscribeCloudSyncStatus, syncWithCloud, type CloudSyncStatus } from '../cloudSync'
 import type { AdhocTask, ScheduledItem } from '../types/scheduler'
 import type { ResolveContext } from '../store/schedulerStore'
 
@@ -98,8 +100,16 @@ function Dashboard() {
   const [offsetValue, setOffsetValue] = useState('')
   const [customRecalcTime, setCustomRecalcTime] = useState('')
 
+  const defaultHideDone = useSettingsStore((s) => s.defaultHideDone ?? true)
   const showDebug = scheduler.debugMode
-  const [showCompleted, setShowCompleted] = useState(true)
+  const [showCompleted, setShowCompleted] = useState(!defaultHideDone)
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null)
+
+  useEffect(() => {
+    setShowCompleted(!defaultHideDone)
+  }, [defaultHideDone])
+
+  useEffect(() => subscribeCloudSyncStatus(setCloudStatus), [])
   const [quote, setQuote] = useState<MotivationalQuote | null>(null)
   const [loadingQuote, setLoadingQuote] = useState(true)
   const quoteAbortRef = useRef<AbortController | null>(null)
@@ -341,22 +351,47 @@ function Dashboard() {
               </button>
             </div>
           </div>
-          {/* Show completed toggle */}
-          <button
-            onClick={() => setShowCompleted(!showCompleted)}
-            className={`self-center px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all border active:scale-95 cursor-pointer ${
-              showCompleted
-                ? 'bg-emerald-950/30 text-emerald-400 border-emerald-800/40'
-                : 'bg-slate-950/65 text-slate-500 border-slate-850 hover:bg-slate-900'
-            }`}
-          >
-            ✓ {showCompleted ? 'Hide Done' : 'Show Done'}
-            {dayDoneItems.length > 0 && (
-              <span className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                showCompleted ? 'bg-emerald-800/40 text-emerald-300' : 'bg-slate-800 text-slate-400'
-              }`}>{dayDoneItems.length}</span>
+          {/* Show completed & Cloud Fetch buttons */}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {cloudStatus?.configured && (
+              <button
+                onClick={() => void syncWithCloud()}
+                disabled={cloudStatus.state === 'syncing'}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all border active:scale-95 cursor-pointer flex items-center gap-1.5 ${
+                  cloudStatus.state === 'conflict'
+                    ? 'bg-amber-950/40 text-amber-300 border-amber-700/50'
+                    : cloudStatus.state === 'error'
+                    ? 'bg-rose-950/40 text-rose-300 border-rose-700/50'
+                    : 'bg-cyan-950/30 hover:bg-cyan-900/40 text-cyan-300 border-cyan-800/40'
+                }`}
+                title={cloudStatus.lastError ?? `Fetch / sync latest changes from Cloud Run (v${cloudStatus.serverVersion})`}
+              >
+                <span>{cloudStatus.state === 'syncing' ? '⏳' : '☁️'}</span>
+                {cloudStatus.state === 'syncing'
+                  ? 'Fetching...'
+                  : cloudStatus.state === 'conflict'
+                  ? 'Sync Conflict'
+                  : cloudStatus.state === 'error'
+                  ? 'Retry Sync'
+                  : `Fetch Cloud (v${cloudStatus.serverVersion})`}
+              </button>
             )}
-          </button>
+            <button
+              onClick={() => setShowCompleted(!showCompleted)}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all border active:scale-95 cursor-pointer ${
+                showCompleted
+                  ? 'bg-emerald-950/30 text-emerald-400 border-emerald-800/40'
+                  : 'bg-slate-950/65 text-slate-500 border-slate-850 hover:bg-slate-900'
+              }`}
+            >
+              ✓ {showCompleted ? 'Hide Done' : 'Show Done'}
+              {dayDoneItems.length > 0 && (
+                <span className={`ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                  showCompleted ? 'bg-emerald-800/40 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                }`}>{dayDoneItems.length}</span>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Collapsible Debug Panel */}
