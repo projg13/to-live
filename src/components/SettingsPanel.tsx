@@ -3,6 +3,14 @@ import { useSettingsStore } from '../store/settingsStore'
 import { useSchedulerStore } from '../store/schedulerStore'
 import { resetAllStores, exportFullState, exportDefaults, importFullState, downloadJSON, loadJSONFile } from '../stateIO'
 import { snapshotToGitHub, listSnapshots, restoreFromSnapshot, restoreFromGitHub, startHourlyBackup, type SnapshotEntry } from '../backup'
+import {
+  normalizeCloudBaseUrl,
+  pullFromCloud,
+  pushToCloud,
+  subscribeCloudSyncStatus,
+  syncWithCloud,
+  type CloudSyncStatus,
+} from '../cloudSync'
 
 function SettingsPanel() {
   const {
@@ -10,9 +18,13 @@ function SettingsPanel() {
     githubRepo,
     githubToken,
     lastSnapshotAt,
+    cloudSyncUrl,
+    cloudSyncToken,
     setGithubOwner,
     setGithubRepo,
     setGithubToken,
+    setCloudSyncUrl,
+    setCloudSyncToken,
   } = useSettingsStore()
 
   const scheduler = useSchedulerStore()
@@ -22,6 +34,24 @@ function SettingsPanel() {
   const [snapshots, setSnapshots] = useState<SnapshotEntry[]>([])
   const [loadingSnapshots, setLoadingSnapshots] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null)
+  const [cloudBusy, setCloudBusy] = useState(false)
+
+  useEffect(() => subscribeCloudSyncStatus(setCloudStatus), [])
+
+  const normalizedCloudUrl = normalizeCloudBaseUrl(cloudSyncUrl)
+  const isCloudUrlValid = cloudSyncUrl.trim() !== '' && normalizedCloudUrl !== null
+  const isCloudComplete = isCloudUrlValid && cloudSyncToken.trim() !== ''
+
+  const handleCloudAction = async (action: () => Promise<CloudSyncStatus>) => {
+    if (!isCloudComplete) return
+    setCloudBusy(true)
+    try {
+      await action()
+    } finally {
+      setCloudBusy(false)
+    }
+  }
 
   const isSettingsComplete =
     githubOwner.trim() !== '' && githubRepo.trim() !== '' && githubToken.trim() !== ''
@@ -169,6 +199,137 @@ function SettingsPanel() {
           >
             📂 Load Defaults
           </button>
+        </div>
+      </div>
+
+      {/* Cloud Sync (MCP / Gemini) */}
+      <div className="space-y-4">
+        <div className="border-b border-slate-800 pb-2">
+          <h3 className="text-lg font-black tracking-wide text-slate-100">Cloud Sync (MCP &amp; Gemini)</h3>
+          <p className="text-xs text-slate-400">
+            Auto-syncs tasks, blocks, routines &amp; daily schedule changes with your Cloud Run MCP server.
+          </p>
+        </div>
+
+        <div className="space-y-4 max-w-md bg-slate-950/20 p-5 border border-slate-800/80 rounded-2xl">
+          <div>
+            <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1">
+              Cloud Run Server URL
+            </label>
+            <input
+              type="url"
+              value={cloudSyncUrl}
+              onChange={(e) => setCloudSyncUrl(e.target.value)}
+              placeholder="https://to-live-mcp-xxxx.a.run.app"
+              className="text-sm px-3.5 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none"
+            />
+            {cloudSyncUrl.trim() !== '' && !isCloudUrlValid && (
+              <p className="text-[11px] text-amber-400 mt-1">
+                Enter a valid https:// URL (http:// is allowed only for localhost).
+              </p>
+            )}
+            {normalizedCloudUrl && (
+              <p className="text-[11px] text-slate-500 mt-1 break-all">
+                Gemini Custom App MCP URL: <span className="text-cyan-400">{normalizedCloudUrl}/mcp</span>
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1">
+              Sync Token (TO_LIVE_SYNC_TOKEN)
+            </label>
+            <input
+              type="password"
+              value={cloudSyncToken}
+              onChange={(e) => setCloudSyncToken(e.target.value)}
+              placeholder="Bearer sync secret"
+              className="text-sm px-3.5 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none"
+            />
+          </div>
+
+          <div className="text-xs text-slate-400 border-t border-slate-850 pt-3 flex items-center justify-between gap-2">
+            <span>
+              Status:{' '}
+              <span
+                className={`font-bold uppercase ${
+                  cloudStatus?.state === 'synced'
+                    ? 'text-emerald-400'
+                    : cloudStatus?.state === 'conflict'
+                    ? 'text-amber-400'
+                    : cloudStatus?.state === 'error'
+                    ? 'text-rose-400'
+                    : cloudStatus?.state === 'syncing'
+                    ? 'text-cyan-400'
+                    : 'text-slate-400'
+                }`}
+              >
+                {cloudStatus?.state ?? 'idle'}
+              </span>
+              {cloudStatus ? ` · v${cloudStatus.serverVersion}` : ''}
+            </span>
+            {cloudStatus?.lastSyncedAt && (
+              <span className="text-[11px] text-slate-500">
+                {new Date(cloudStatus.lastSyncedAt).toLocaleString()}
+              </span>
+            )}
+          </div>
+
+          {cloudStatus?.lastError && (
+            <div
+              className={`p-3 rounded-xl text-xs border ${
+                cloudStatus.state === 'conflict'
+                  ? 'bg-amber-950/30 border-amber-800/50 text-amber-300'
+                  : 'bg-rose-950/30 border-rose-800/50 text-rose-300'
+              }`}
+            >
+              {cloudStatus.lastError}
+              {cloudStatus.state === 'conflict' && (
+                <div className="mt-1 text-[11px] text-amber-200/80">
+                  Choose <strong>Pull</strong> to accept server changes or <strong>Force Push</strong> to overwrite the server with this browser.
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              onClick={() => handleCloudAction(() => syncWithCloud())}
+              disabled={!isCloudComplete || cloudBusy}
+              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all uppercase tracking-wider cursor-pointer select-none ${
+                isCloudComplete && !cloudBusy
+                  ? 'bg-cyan-500 hover:bg-cyan-600 text-slate-955 shadow-md shadow-cyan-950/20 active:scale-95'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              {cloudBusy ? 'Syncing...' : 'Sync Now'}
+            </button>
+
+            <button
+              onClick={() => handleCloudAction(() => pullFromCloud())}
+              disabled={!isCloudComplete || cloudBusy}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all uppercase tracking-wider cursor-pointer select-none border ${
+                isCloudComplete && !cloudBusy
+                  ? 'border-cyan-500 text-cyan-400 hover:bg-cyan-950/20 active:scale-95'
+                  : 'border-slate-800 text-slate-600 cursor-not-allowed'
+              }`}
+            >
+              Pull
+            </button>
+
+            <button
+              onClick={() => handleCloudAction(() => pushToCloud(true))}
+              disabled={!isCloudComplete || cloudBusy}
+              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all uppercase tracking-wider cursor-pointer select-none border ${
+                isCloudComplete && !cloudBusy
+                  ? 'border-amber-500/70 text-amber-300 hover:bg-amber-950/20 active:scale-95'
+                  : 'border-slate-800 text-slate-600 cursor-not-allowed'
+              }`}
+              title="Overwrite server state with this device's local state"
+            >
+              Force Push
+            </button>
+          </div>
         </div>
       </div>
 

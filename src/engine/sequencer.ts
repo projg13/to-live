@@ -1,5 +1,5 @@
-import type { CandidateTask, ValueModel, ResolvedVariant } from './valueModel'
-import { defaultValueModel } from './valueModel'
+import type { CandidateTask, ValueModel, ResolvedVariant } from './valueModel.ts'
+import { defaultValueModel } from './valueModel.ts'
 
 // ============================================================================
 // Patch 0004: RoutineSequencer Contract & Cooking Reference Implementation

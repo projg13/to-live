@@ -1,0 +1,11 @@
+node_modules
+dist
+.git
+.github
+tests
+docs
+public
+*.log
+*.tar.gz
+state.json
+to-live-state-*.json

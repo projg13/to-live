@@ -6,10 +6,17 @@ interface SettingsState {
   githubRepo: string
   githubToken: string
   lastSnapshotAt: string
+  cloudSyncUrl: string
+  cloudSyncToken: string
+  cloudLastVersion: number
+  cloudLastSyncAt: string
   setGithubOwner: (owner: string) => void
   setGithubRepo: (repo: string) => void
   setGithubToken: (token: string) => void
   setLastSnapshotAt: (time: string) => void
+  setCloudSyncUrl: (url: string) => void
+  setCloudSyncToken: (token: string) => void
+  setCloudSyncMeta: (version: number, syncedAt: string) => void
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -19,10 +26,18 @@ export const useSettingsStore = create<SettingsState>()(
       githubRepo: '',
       githubToken: '',
       lastSnapshotAt: '',
+      cloudSyncUrl: '',
+      cloudSyncToken: '',
+      cloudLastVersion: 0,
+      cloudLastSyncAt: '',
       setGithubOwner: (githubOwner) => set({ githubOwner }),
       setGithubRepo: (githubRepo) => set({ githubRepo }),
       setGithubToken: (githubToken) => set({ githubToken }),
       setLastSnapshotAt: (lastSnapshotAt) => set({ lastSnapshotAt }),
+      setCloudSyncUrl: (cloudSyncUrl) => set({ cloudSyncUrl }),
+      setCloudSyncToken: (cloudSyncToken) => set({ cloudSyncToken }),
+      setCloudSyncMeta: (cloudLastVersion, cloudLastSyncAt) =>
+        set({ cloudLastVersion, cloudLastSyncAt }),
     }),
     { name: 'to-live-settings' }
   )

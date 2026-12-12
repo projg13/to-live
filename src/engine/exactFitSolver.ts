@@ -1,7 +1,7 @@
-import type { ScheduledItem, ScheduleDiagnostic } from '../types/scheduler'
-import type { Task } from '../types/task'
-import { type Block, validateBlockDag } from '../types/block'
-import { type CandidateTask, type ValueModel } from './valueModel'
+import type { ScheduledItem, ScheduleDiagnostic } from '../types/scheduler.ts'
+import type { Task } from '../types/task.ts'
+import { type Block, validateBlockDag } from '../types/block.ts'
+import { type CandidateTask, type ValueModel } from './valueModel.ts'
 
 function fmtTime(mins: number): string {
   const m = Math.round(mins)

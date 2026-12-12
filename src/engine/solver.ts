@@ -1,7 +1,7 @@
-import type { DaySchedule, ScheduledItem, ScheduleDiagnostic } from '../types/scheduler'
-import type { Task } from '../types/task'
-import { type Block, validateBlockDag } from '../types/block'
-import { getActiveBracket, resolveObligationDeadline } from '../types/obligation'
+import type { DaySchedule, ScheduledItem, ScheduleDiagnostic } from '../types/scheduler.ts'
+import type { Task } from '../types/task.ts'
+import { type Block, validateBlockDag } from '../types/block.ts'
+import { getActiveBracket, resolveObligationDeadline } from '../types/obligation.ts'
 import {
   type CandidateTask,
   type DayManifold,
@@ -9,8 +9,8 @@ import {
   type ObserverState,
   type ValueModel,
   defaultValueModel,
-} from './valueModel'
-import { solveExactFitCandidates } from './exactFitSolver'
+} from './valueModel.ts'
+import { solveExactFitCandidates } from './exactFitSolver.ts'
 
 export function getDateStr(offsetDays: number, base?: string): string {
   const d = base ? new Date(base + 'T00:00:00') : new Date()

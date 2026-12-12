@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { initCloudSync } from './cloudSync'
 import AnchorPanel from './components/AnchorPanel'
 import AdhocPanel from './components/AdhocPanel'
 import Dashboard from './components/Dashboard'
@@ -42,6 +43,8 @@ type ManagePanel = (typeof manageItems)[number]['id']
 function App() {
   const [tab, setTab] = useState<'dashboard' | 'manage' | 'menu'>('dashboard')
   const [activePanel, setActivePanel] = useState<ManagePanel>('Routines')
+
+  useEffect(() => initCloudSync(), [])
 
   const categories = [
     { key: 'core', title: 'Templates & Slot Bearers' },
