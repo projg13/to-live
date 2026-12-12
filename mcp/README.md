@@ -6,13 +6,14 @@ Model Context Protocol server for `to_live` supporting both:
 
 ---
 
-## Available Tools (35)
+## Available Tools (49)
 
 - **Reference (1)**: `list_anchors_and_slots`
 - **Tasks (5)**: `list_tasks`, `get_task`, `create_task`, `update_task`, `delete_task`
 - **Blocks (7)**: `list_blocks`, `get_block`, `create_block`, `update_block`, `upsert_block_entry`, `remove_block_entry`, `delete_block`
 - **Routines (7)**: `list_routines`, `get_routine`, `create_routine`, `update_routine`, `set_routine_task_config`, `reorder_routine_tasks`, `delete_routine`
 - **Schedule & Daily Execution (15)**: `get_schedule`, `list_schedule_overview`, `recalculate_schedule`, `commit_task`, `uncommit_task`, `go_to_pin`, `add_adhoc_task`, `create_adhoc_from_task`, `update_adhoc_task`, `remove_adhoc_task`, `mark_task_done`, `unmark_task_done`, `skip_task`, `confirm_anchor`, `trigger_recovery`
+- **Kitchen, Recipes, Pantry Inventory & Shopping List (14)**: `list_eating_slots`, `manage_eating_slots`, `list_ingredients`, `upsert_ingredient`, `delete_ingredient`, `update_pantry_stock`, `list_recipes`, `upsert_recipe`, `delete_recipe`, `get_menu_plan`, `set_meal_slot`, `mark_meal_cooked`, `get_kitchen_overview`, `manage_shopping_list`
 
 ---
 

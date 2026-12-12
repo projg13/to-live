@@ -51,6 +51,23 @@ import {
   unmarkTaskDone,
   updateAdhocTask,
 } from './scheduleOps.ts'
+import type { IngredientScalingRule } from '../src/types/menu.ts'
+import {
+  deleteIngredient,
+  deleteRecipe,
+  getKitchenOverview,
+  getMenuPlan,
+  listEatingSlots,
+  listIngredients,
+  listRecipes,
+  manageEatingSlots,
+  manageShoppingList,
+  markMealCooked,
+  setMealSlot,
+  updatePantryStock,
+  upsertIngredient,
+  upsertRecipe,
+} from './kitchenOps.ts'
 
 const weightPointSchema = z.object({
   time: z.number().min(0).max(1439).describe('Minutes from midnight (0-1439)'),
@@ -111,6 +128,32 @@ const routineTaskConfigSchema = z.object({
   idealEndTime: z.number().min(0).max(2880).optional(),
   selectedAlterEgoId: z.string().optional(),
 })
+
+const scalingRuleSchema = z.object({
+  mode: z.enum(['linear', 'power', 'fixed', 'table']),
+  exponent: z.number().positive().max(2).optional().describe('Power exponent (default 0.65)'),
+  table: z
+    .record(z.string(), z.number().nonnegative())
+    .optional()
+    .describe('Explicit peopleCount -> scale multiplier map'),
+})
+
+function toScalingRule(
+  rule: z.infer<typeof scalingRuleSchema> | null | undefined
+): IngredientScalingRule | null | undefined {
+  if (rule === null || rule === undefined) return rule
+  return {
+    mode: rule.mode,
+    ...(rule.exponent !== undefined ? { exponent: rule.exponent } : {}),
+    ...(rule.table
+      ? {
+          table: Object.fromEntries(
+            Object.entries(rule.table).map(([k, v]) => [Number(k), v])
+          ),
+        }
+      : {}),
+  }
+}
 
 function formatSuccess(payload: unknown) {
   return {
@@ -804,6 +847,300 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
     async (args) => runWrite((slices) => goToPin(slices, args))
+  )
+
+  // --- Kitchen, Recipes, Pantry Inventory & Shopping List Tools ---
+
+  server.registerTool(
+    'list_eating_slots',
+    {
+      title: 'List Eating Slots',
+      description: 'List configurable meal/eating slots (e.g. Breakfast, Post-Workout, Lunch, Dinner) ordered by time.',
+      annotations: { readOnlyHint: true },
+    },
+    async () => runRead((slices) => listEatingSlots(slices))
+  )
+
+  server.registerTool(
+    'manage_eating_slots',
+    {
+      title: 'Manage Eating Slots',
+      description: 'Create, update, reorder, or delete configurable meal eating slots.',
+      inputSchema: {
+        action: z.enum(['upsert', 'delete', 'reorder']),
+        slotId: z.string().optional().describe('Slot ID to update, delete, or custom slug on create'),
+        name: z.string().optional(),
+        scheduledTime: z.string().optional().describe('HH:MM 24h target time'),
+        icon: z.string().optional(),
+        orderedSlotIds: z.array(z.string()).optional().describe('Full slot ID order for reorder'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageEatingSlots(slices, args))
+  )
+
+  server.registerTool(
+    'list_ingredients',
+    {
+      title: 'List Ingredients & Inventory',
+      description: 'List kitchen ingredients with current weighed stockQuantity, expiry, shelf life, and effective scaling rule.',
+      inputSchema: {
+        search: z.string().optional(),
+        category: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => runRead((slices) => listIngredients(slices, args))
+  )
+
+  server.registerTool(
+    'upsert_ingredient',
+    {
+      title: 'Create or Update Ingredient',
+      description: 'Create or update an ingredient with weighed stockQuantity, unit (g/ml/pcs), category, shelfLifeDays, expiresAt (YYYY-MM-DD), and defaultScaling rule.',
+      inputSchema: {
+        ingredientId: z.string().optional(),
+        name: z.string().optional(),
+        category: z.string().optional(),
+        unit: z.string().optional(),
+        stockQuantity: z.number().nonnegative().optional(),
+        shelfLifeDays: z.number().int().positive().nullable().optional(),
+        expiresAt: z.string().nullable().optional().describe('Explicit YYYY-MM-DD expiry date or null to clear'),
+        defaultScaling: scalingRuleSchema.nullable().optional(),
+        notes: z.string().nullable().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) =>
+      runWrite((slices) =>
+        upsertIngredient(slices, {
+          ...args,
+          ...(args.defaultScaling !== undefined
+            ? { defaultScaling: toScalingRule(args.defaultScaling) }
+            : {}),
+        })
+      )
+  )
+
+  server.registerTool(
+    'delete_ingredient',
+    {
+      title: 'Delete Ingredient',
+      description: 'Delete an ingredient by ID or name (optionally cascading out of recipes, default true).',
+      inputSchema: {
+        ingredientId: z.string().optional(),
+        ingredientName: z.string().optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => deleteIngredient(slices, args))
+  )
+
+  server.registerTool(
+    'update_pantry_stock',
+    {
+      title: 'Update Pantry Stock (Weigh-In / Adjust)',
+      description: 'Batch update leftover grocery weights from a weighing machine (stockQuantity) or relative delta (+/-), plus optional expiry.',
+      inputSchema: {
+        updates: z
+          .array(
+            z.object({
+              ingredientId: z.string().optional(),
+              ingredientName: z.string().optional(),
+              stockQuantity: z.number().nonnegative().optional().describe('Absolute weighed quantity'),
+              delta: z.number().optional().describe('Relative adjustment (+/-)'),
+              expiresAt: z.string().nullable().optional(),
+              shelfLifeDays: z.number().int().positive().nullable().optional(),
+            })
+          )
+          .min(1),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => updatePantryStock(slices, args))
+  )
+
+  server.registerTool(
+    'list_recipes',
+    {
+      title: 'List Recipes',
+      description: 'List recipes with 1-person normal & min ingredient quantities and resolved scaling rules.',
+      inputSchema: {
+        mealGroup: z.string().optional(),
+        search: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => runRead((slices) => listRecipes(slices, args))
+  )
+
+  server.registerTool(
+    'upsert_recipe',
+    {
+      title: 'Create or Update Recipe',
+      description: 'Create or update a dish with 1-person baseline ingredient quantities (normal quantity + optional minQuantity + optional per-ingredient scaling).',
+      inputSchema: {
+        recipeId: z.string().optional(),
+        title: z.string().optional(),
+        mealGroup: z.string().optional(),
+        prepTimeMinutes: z.number().int().nonnegative().nullable().optional(),
+        calories: z.number().nonnegative().nullable().optional(),
+        notes: z.string().nullable().optional(),
+        ingredients: z
+          .array(
+            z.object({
+              ingredientId: z.string().optional(),
+              ingredientName: z.string().optional(),
+              quantity: z.number().positive().describe('Normal 1-person weighed quantity'),
+              minQuantity: z.number().nonnegative().optional().describe('Minimum 1-person quantity before a wall warning triggers'),
+              scaling: scalingRuleSchema.optional(),
+            })
+          )
+          .optional(),
+        prePrepItems: z
+          .array(
+            z.object({
+              prePrepId: z.string().min(1),
+              quantity: z.number().positive(),
+            })
+          )
+          .optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) =>
+      runWrite((slices) =>
+        upsertRecipe(slices, {
+          ...args,
+          ...(args.ingredients
+            ? {
+                ingredients: args.ingredients.map((row) => ({
+                  ...row,
+                  ...(row.scaling ? { scaling: toScalingRule(row.scaling) ?? undefined } : {}),
+                })),
+              }
+            : {}),
+        })
+      )
+  )
+
+  server.registerTool(
+    'delete_recipe',
+    {
+      title: 'Delete Recipe',
+      description: 'Delete a recipe and remove it from weekly slots and date overrides.',
+      inputSchema: {
+        recipeId: z.string().optional(),
+        recipeTitle: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => deleteRecipe(slices, args))
+  )
+
+  server.registerTool(
+    'get_menu_plan',
+    {
+      title: 'Get Menu Plan',
+      description: 'Inspect planned meals for specific dates (resolving dateOverrides over Mon-Sun weekPlan) with scaled ingredient quantities for each slot.',
+      inputSchema: {
+        date: z.string().optional().describe('YYYY-MM-DD start date'),
+        dayIndex: z.number().int().min(0).max(6).optional().describe('0=Mon..6=Sun (ignored if date provided)'),
+        daysCount: z.number().int().min(1).max(14).optional().describe('Number of days (default 1)'),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => runRead((slices) => getMenuPlan(slices, args))
+  )
+
+  server.registerTool(
+    'set_meal_slot',
+    {
+      title: 'Set Meal Slot / People Scaling',
+      description: 'Assign/remove/replace dishes in an eating slot and optionally set peopleCount or scaleFactorOverride for either a recurring weekday or a one-off date override.',
+      inputSchema: {
+        slotId: z.string().optional(),
+        slotName: z.string().optional(),
+        date: z.string().optional().describe('YYYY-MM-DD for a one-off dateOverride'),
+        dayIndex: z.number().int().min(0).max(6).optional().describe('0=Mon..6=Sun recurring weekday'),
+        action: z
+          .enum(['add', 'remove', 'replace', 'update_scaling', 'clear_date_override'])
+          .optional()
+          .describe('Default: replace (use add/remove/update_scaling/clear_date_override as needed)'),
+        recipeIds: z.array(z.string()).optional(),
+        recipeTitles: z.array(z.string()).optional(),
+        peopleCount: z.number().positive().optional(),
+        scaleFactorOverride: z.number().positive().nullable().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => setMealSlot(slices, args))
+  )
+
+  server.registerTool(
+    'mark_meal_cooked',
+    {
+      title: 'Mark Meal Cooked (Deduct Stock)',
+      description: 'Record cooking a planned slot and automatically deduct scaled ingredient usage (or exact weighed usedOverrides) from inventory.',
+      inputSchema: {
+        slotId: z.string().optional(),
+        slotName: z.string().optional(),
+        date: z.string().optional().describe('YYYY-MM-DD (defaults to today in configured timezone)'),
+        peopleCountOverride: z.number().positive().optional(),
+        usedOverrides: z
+          .array(
+            z.object({
+              ingredientId: z.string().optional(),
+              ingredientName: z.string().optional(),
+              quantityUsed: z.number().nonnegative(),
+            })
+          )
+          .optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => markMealCooked(slices, args))
+  )
+
+  server.registerTool(
+    'get_kitchen_overview',
+    {
+      title: 'Get Kitchen Runway, Wall Warnings & Shopping List',
+      description: 'Run the multi-day Auto-Stretch pantry simulation returning ingredient runway days, minimum-requirement Wall warnings, Tight slots, perishable surplus before expiry, and the horizon Shopping List.',
+      inputSchema: {
+        horizonDays: z.number().int().min(1).max(30).optional().describe('Simulation & shopping horizon (defaults to saved shoppingList.horizonDays or 7)'),
+        baseDate: z.string().optional().describe('YYYY-MM-DD start date (defaults to today)'),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => runRead((slices) => getKitchenOverview(slices, args))
+  )
+
+  server.registerTool(
+    'manage_shopping_list',
+    {
+      title: 'Manage Shopping List',
+      description: 'Configure shopping horizonDays, check off planned/manual grocery items with optional boughtQty, add/remove manual items, or restock checked items into inventory.',
+      inputSchema: {
+        action: z.enum(['set_horizon', 'toggle_item', 'add_manual', 'remove_manual', 'apply_purchased']),
+        horizonDays: z.number().int().min(1).max(30).optional(),
+        ingredientId: z.string().optional(),
+        ingredientName: z.string().optional(),
+        checked: z.boolean().optional(),
+        boughtQty: z.number().nonnegative().optional(),
+        manualItemId: z.string().optional(),
+        name: z.string().optional(),
+        quantity: z.number().positive().optional(),
+        unit: z.string().optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageShoppingList(slices, args))
   )
 
   return server

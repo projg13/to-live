@@ -1,7 +1,33 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMenuStore, DEFAULT_EATING_SLOTS } from '../store/menuStore'
-import type { Ingredient, PrePrepItem, Recipe, EatingSlot } from '../types/menu'
-import { getSlotRecipeIds } from '../types/menu'
+import type {
+  Ingredient,
+  IngredientScaleMode,
+  IngredientScalingRule,
+  PrePrepItem,
+  Recipe,
+  RecipeIngredient,
+  EatingSlot,
+} from '../types/menu'
+import { getSlotDishes, getSlotRecipeIds } from '../types/menu'
+import {
+  analyzeKitchenPlan,
+  computeScaleMultiplier,
+  dateStrToMenuDayIndex,
+  resolveEffectiveScalingRule,
+  resolveSlotForDayPlan,
+  roundQty,
+} from '../engine/kitchenEngine'
+import InventoryView from './kitchen/InventoryView'
+import ShoppingListView from './kitchen/ShoppingListView'
+
+function getLocalTodayIso(): string {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
 
 // --- Custom SVGs for a polished look ---
 const PlusIcon = () => (
@@ -46,6 +72,8 @@ function getSortedEatingSlots(slots?: EatingSlot[]): EatingSlot[] {
 
 const menuSubTabs = [
   { id: 'planner', label: 'Day Planner', icon: '📅' },
+  { id: 'inventory', label: 'Inventory', icon: '📦' },
+  { id: 'shopping', label: 'Shopping List', icon: '🛒' },
   { id: 'templates', label: 'Day Templates', icon: '🗂️' },
   { id: 'recipes', label: 'Recipes', icon: '🍲' },
   { id: 'ingredients', label: 'Ingredients', icon: '🥬' },
@@ -57,6 +85,33 @@ type MenuSubTab = (typeof menuSubTabs)[number]['id']
 
 export default function MenuPanel() {
   const [subTab, setSubTab] = useState<MenuSubTab>('planner')
+  const {
+    ingredients,
+    prePrepItems,
+    recipes,
+    eatingSlots,
+    weekPlan,
+    dateOverrides,
+    shoppingList,
+    cookedLogs,
+  } = useMenuStore()
+
+  const todayIso = getLocalTodayIso()
+  const wallCount = useMemo(
+    () =>
+      analyzeKitchenPlan({
+        ingredients,
+        prePrepItems,
+        recipes,
+        eatingSlots,
+        weekPlan,
+        dateOverrides,
+        shoppingList,
+        cookedLogs,
+        baseDate: todayIso,
+      }).wallWarnings.length,
+    [ingredients, prePrepItems, recipes, eatingSlots, weekPlan, dateOverrides, shoppingList, cookedLogs, todayIso]
+  )
 
   return (
     <div className="space-y-4">
@@ -76,6 +131,11 @@ export default function MenuPanel() {
             >
               <span>{t.icon}</span>
               <span>{t.label}</span>
+              {wallCount > 0 && (t.id === 'inventory' || t.id === 'shopping') && (
+                <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-rose-500 text-white">
+                  {wallCount}
+                </span>
+              )}
             </button>
           )
         })}
@@ -104,8 +164,13 @@ export default function MenuPanel() {
               >
                 <span className="text-sm">{t.icon}</span>
                 <span className="truncate">{t.label}</span>
+                {wallCount > 0 && (t.id === 'inventory' || t.id === 'shopping') && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-rose-500/90 text-white ml-auto">
+                    {wallCount}
+                  </span>
+                )}
                 {isActive && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 ml-auto shadow-[0_0_6px_rgba(34,211,238,0.8)]" />
+                  <span className={`w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(34,211,238,0.8)] ${wallCount > 0 && (t.id === 'inventory' || t.id === 'shopping') ? '' : 'ml-auto'}`} />
                 )}
               </button>
             )
@@ -115,6 +180,8 @@ export default function MenuPanel() {
         {/* Main Content Area */}
         <div className="min-w-0">
           {subTab === 'planner' && <WeeklyPlannerView />}
+          {subTab === 'inventory' && <InventoryView />}
+          {subTab === 'shopping' && <ShoppingListView />}
           {subTab === 'templates' && <DayTemplatesView />}
           {subTab === 'recipes' && <RecipesView />}
           {subTab === 'ingredients' && <IngredientsView />}
@@ -132,6 +199,9 @@ export default function MenuPanel() {
 function WeeklyPlannerView() {
   const {
     weekPlan,
+    dateOverrides,
+    shoppingList,
+    cookedLogs,
     recipes,
     ingredients,
     prePrepItems,
@@ -139,6 +209,9 @@ function WeeklyPlannerView() {
     dayMenuTemplates,
     addSlotRecipe,
     removeSlotRecipe,
+    setSlotPeopleCount,
+    clearDateOverride,
+    markMealCooked,
     saveDayAsTemplate,
     applyTemplateToDay,
     randomizeWeekPlan,
@@ -146,7 +219,9 @@ function WeeklyPlannerView() {
     clearWeekPlan,
   } = useMenuStore()
 
-  const [selectedDayIndex, setSelectedDayIndex] = useState<number>(0) // 0 = Monday
+  const todayIso = getLocalTodayIso()
+  const [selectedDayIndex, setSelectedDayIndex] = useState<number>(() => dateStrToMenuDayIndex(todayIso))
+  const [overrideDate, setOverrideDate] = useState<string>('')
   const [showSaveModal, setShowSaveModal] = useState(false)
   const [templateNameInput, setTemplateNameInput] = useState('')
   const [confirmClearDay, setConfirmClearDay] = useState(false)
@@ -154,19 +229,34 @@ function WeeklyPlannerView() {
 
   const activeSlots = getSortedEatingSlots(eatingSlots)
   const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-  const selectedDayPlan = weekPlan[selectedDayIndex] || {
-    dayIndex: selectedDayIndex,
-    dayName: DAY_NAMES[selectedDayIndex],
-    slots: {},
-  }
+  const activeDayIndex = overrideDate ? dateStrToMenuDayIndex(overrideDate) : selectedDayIndex
+  const hasDateOverride = Boolean(overrideDate && dateOverrides?.[overrideDate])
+  const selectedDayPlan =
+    (overrideDate ? dateOverrides?.[overrideDate] : undefined) ||
+    weekPlan[activeDayIndex] || {
+      dayIndex: activeDayIndex,
+      dayName: DAY_NAMES[activeDayIndex],
+      slots: {},
+    }
+
+  const analysis = useMemo(
+    () =>
+      analyzeKitchenPlan({
+        ingredients,
+        prePrepItems,
+        recipes,
+        eatingSlots,
+        weekPlan,
+        dateOverrides,
+        shoppingList,
+        cookedLogs,
+        baseDate: todayIso,
+      }),
+    [ingredients, prePrepItems, recipes, eatingSlots, weekPlan, dateOverrides, shoppingList, cookedLogs, todayIso]
+  )
 
   // Helper to resolve slot data from day plan
-  const getSlotAssignment = (slotId: string) => {
-    if (selectedDayPlan.slots && selectedDayPlan.slots[slotId]) {
-      return selectedDayPlan.slots[slotId]
-    }
-    return (selectedDayPlan as any)[slotId] || {}
-  }
+  const getSlotAssignment = (slotId: string) => resolveSlotForDayPlan(selectedDayPlan, slotId) || {}
 
   // Calculate Total Daily Calorie Consumption for selected day
   const calculateDailyCalories = () => {
@@ -184,23 +274,14 @@ function WeeklyPlannerView() {
     return total
   }
 
-  // Calculate aggregated Grocery / Raw Ingredients requirement for the week
+  // Calculate scaled Grocery / Raw Ingredients requirement for the horizon
   const getAggregatedIngredients = () => {
-    const totals: Record<string, number> = {}
-    Object.values(weekPlan).forEach((dayPlan) => {
-      activeSlots.forEach((slot) => {
-        const assignment = dayPlan.slots?.[slot.id] || (dayPlan as any)[slot.id]
-        const recipeIds = getSlotRecipeIds(assignment)
-        recipeIds.forEach((rid) => {
-          const recipe = recipes.find((r) => r.id === rid)
-          if (recipe) {
-            recipe.ingredients.forEach((ing) => {
-              totals[ing.ingredientId] = (totals[ing.ingredientId] || 0) + ing.quantity
-            })
-          }
-        })
-      })
-    })
+    const totals: Record<string, { normal: number; min: number }> = {}
+    for (const r of analysis.ingredientRunways) {
+      if (r.neededNormalHorizon > 0 || r.neededMinHorizon > 0) {
+        totals[r.ingredientId] = { normal: r.neededNormalHorizon, min: r.neededMinHorizon }
+      }
+    }
     return totals
   }
 
@@ -423,9 +504,12 @@ function WeeklyPlannerView() {
           return (
             <button
               key={idx}
-              onClick={() => setSelectedDayIndex(idx)}
+              onClick={() => {
+                setOverrideDate('')
+                setSelectedDayIndex(idx)
+              }}
               className={`flex-1 min-w-[90px] py-2 px-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer text-center relative active:scale-95 ${
-                isSelected
+                !overrideDate && isSelected
                   ? 'bg-slate-900 text-cyan-400 border border-slate-800 shadow-md shadow-cyan-950/40'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/40'
               }`}
@@ -439,30 +523,158 @@ function WeeklyPlannerView() {
         })}
       </div>
 
+      {/* Date Override & Wall Warning Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/30 border border-slate-800/80 px-4 py-2.5 rounded-2xl">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            One-Off Date Override:
+          </span>
+          <input
+            type="date"
+            value={overrideDate}
+            onChange={(e) => setOverrideDate(e.target.value)}
+            className="text-xs px-2.5 py-1 rounded-xl bg-slate-950 border border-slate-800 text-cyan-300 font-mono"
+          />
+          <button
+            type="button"
+            onClick={() => setOverrideDate(todayIso)}
+            className="text-[11px] px-2.5 py-1 rounded-xl bg-slate-950 hover:bg-slate-900 border border-slate-800 text-cyan-400 font-semibold cursor-pointer"
+          >
+            Today ({todayIso})
+          </button>
+          {overrideDate && (
+            <button
+              type="button"
+              onClick={() => {
+                if (hasDateOverride) clearDateOverride(overrideDate)
+                setOverrideDate('')
+              }}
+              className="text-[11px] px-2.5 py-1 rounded-xl bg-rose-950/30 hover:bg-rose-900/40 border border-rose-800/40 text-rose-300 font-semibold cursor-pointer"
+            >
+              {hasDateOverride ? 'Revert Override to Weekday' : 'Exit Date View'}
+            </button>
+          )}
+        </div>
+
+        <div className="text-[11px]">
+          {analysis.wallWarnings.length > 0 ? (
+            <span className="font-bold text-rose-300">
+              🚨 {analysis.wallWarnings.length} dish{analysis.wallWarnings.length === 1 ? '' : 'es'} hitting a grocery wall in next {analysis.horizonDays}d
+            </span>
+          ) : analysis.tightDishesCount > 0 ? (
+            <span className="font-semibold text-amber-300">
+              ⚡ {analysis.tightDishesCount} dish{analysis.tightDishesCount === 1 ? '' : 'es'} below Normal (Minimum OK — no wall)
+            </span>
+          ) : (
+            <span className="font-semibold text-emerald-400">
+              ✓ Inventory covers normal plan ({analysis.horizonDays}d)
+            </span>
+          )}
+        </div>
+      </div>
+
+      {analysis.wallWarnings.length > 0 && (
+        <div className="bg-rose-950/25 border border-rose-800/50 rounded-2xl p-3.5 space-y-1.5">
+          <div className="text-xs font-bold text-rose-300">
+            🚨 Grocery Wall Warnings (Minimum Condition Not Met)
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+            {analysis.wallWarnings.slice(0, 6).map((w, idx) => (
+              <div key={idx} className="text-[11px] bg-slate-950/70 border border-rose-900/40 rounded-xl px-3 py-1.5 text-rose-200">
+                <strong>{w.date}</strong> · {w.slotName} → <strong>{w.recipeTitle}</strong> ({w.peopleCount}p):{' '}
+                {w.shortages.map((s) => `${s.ingredientName} short ${s.shortfallMin}${s.unit} min`).join(', ')}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Dynamic Single-Day Multi-Recipe Eating Slot Cards Panel */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {activeSlots.map((slot) => {
           const assignment = getSlotAssignment(slot.id)
-          const recipeIds = getSlotRecipeIds(assignment)
+          const dishes = getSlotDishes(assignment)
+          const recipeIds = dishes.map((d) => d.recipeId)
           const slotRecipes = recipeIds.map((id) => recipes.find((r) => r.id === id)).filter(Boolean) as Recipe[]
           const groupRecipes = recipes.filter((r) => r.mealGroup === slot.id)
+          const slotPeople = assignment?.peopleCount && assignment.peopleCount > 0 ? assignment.peopleCount : 1
+          const slotScaleOverride = assignment?.scaleFactorOverride
+          const slotTarget = overrideDate ? { date: overrideDate } : { dayIndex: activeDayIndex }
+          const cookDate = overrideDate || (activeDayIndex === dateStrToMenuDayIndex(todayIso) ? todayIso : '')
+          const alreadyCookedToday = Boolean(
+            cookDate && cookedLogs?.some((l) => l.date === cookDate && l.slotId === slot.id)
+          )
 
-          // Calculate slot total calories
-          const slotCalories = slotRecipes.reduce((sum, r) => sum + (r.calories || 0), 0)
+          // Calculate slot total calories (scaled by people count)
+          const slotCalories = slotRecipes.reduce((sum, r) => sum + Math.round((r.calories || 0) * slotPeople), 0)
 
           return (
             <div
               key={slot.id}
               className="bg-slate-900/40 backdrop-blur-md border border-slate-800/80 p-4 rounded-3xl space-y-3.5 shadow-lg flex flex-col justify-between"
             >
-              {/* Header with Slot Name, Scheduled Time, and Slot Calories */}
-              <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+              {/* Header with Slot Name, People Count, Time, and Calories */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
                 <h4 className="text-sm font-extrabold tracking-wide text-slate-100 flex items-center gap-2">
                   <span>{slot.icon || '🍱'}</span>
                   <span>{slot.name}</span>
                 </h4>
 
-                <div className="flex items-center gap-2 font-mono text-[10px]">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                  <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setSlotPeopleCount(slotTarget, slot.id, Math.max(1, slotPeople - 1))}
+                      className="px-1.5 py-0.5 text-slate-400 hover:text-cyan-300 cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span className="px-1.5 text-cyan-300 font-bold" title="People eating this slot">
+                      👥 {slotPeople}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSlotPeopleCount(slotTarget, slot.id, slotPeople + 1)}
+                      className="px-1.5 py-0.5 text-slate-400 hover:text-cyan-300 cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={0.1}
+                    value={slotScaleOverride ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setSlotPeopleCount(
+                        slotTarget,
+                        slot.id,
+                        slotPeople,
+                        v === '' ? null : Number(v)
+                      )
+                    }}
+                    placeholder="Scale ×"
+                    title="Optional explicit multiplier override for this slot"
+                    className="w-16 px-1.5 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-indigo-300 text-center"
+                  />
+
+                  {cookDate && slotRecipes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => markMealCooked({ date: cookDate, slotId: slot.id })}
+                      className={`px-2 py-0.5 rounded-lg border font-bold cursor-pointer ${
+                        alreadyCookedToday
+                          ? 'bg-emerald-950/60 border-emerald-700/50 text-emerald-300'
+                          : 'bg-slate-950 hover:bg-emerald-950/40 border-slate-800 text-slate-300 hover:text-emerald-300'
+                      }`}
+                      title="Mark cooked and deduct scaled ingredients from inventory"
+                    >
+                      {alreadyCookedToday ? '✓ Cooked' : '🍳 Cooked'}
+                    </button>
+                  )}
+
                   {slot.scheduledTime && (
                     <span className="px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-cyan-400 font-bold flex items-center gap-1">
                       <ClockIcon /> {slot.scheduledTime}
@@ -483,27 +695,38 @@ function WeeklyPlannerView() {
                     Assigned Dishes ({slotRecipes.length}):
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {slotRecipes.map((recipe) => (
-                      <div
-                        key={recipe.id}
-                        className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-100 shadow-inner group"
-                      >
-                        <span>{recipe.title}</span>
-                        {recipe.calories && (
-                          <span className="text-[10px] font-mono text-amber-400 font-bold">
-                            {recipe.calories} kcal
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => removeSlotRecipe(selectedDayIndex, slot.id, recipe.id)}
-                          className="text-slate-500 hover:text-rose-400 ml-1 cursor-pointer font-bold transition-colors"
-                          title="Remove from slot"
+                    {slotRecipes.map((recipe) => {
+                      const dishEval = analysis.dishEvaluations.find(
+                        (e) =>
+                          e.slotId === slot.id &&
+                          e.recipeId === recipe.id &&
+                          (overrideDate ? e.date === overrideDate : e.dayOffset === 0 || e.date >= todayIso)
+                      )
+                      return (
+                        <div
+                          key={recipe.id}
+                          className={`flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-950 border text-xs font-semibold text-slate-100 shadow-inner ${
+                            dishEval?.status === 'wall'
+                              ? 'border-rose-700/70'
+                              : dishEval?.status === 'tight'
+                              ? 'border-amber-700/50'
+                              : 'border-slate-800'
+                          }`}
                         >
-                          ✕
-                        </button>
-                      </div>
-                    ))}
+                          <span>{recipe.title}</span>
+                          {dishEval?.status === 'wall' && <span className="text-[10px] text-rose-400">🚨</span>}
+                          {dishEval?.status === 'tight' && <span className="text-[10px] text-amber-400">⚡</span>}
+                          <button
+                            type="button"
+                            onClick={() => removeSlotRecipe(activeDayIndex, slot.id, recipe.id, overrideDate || undefined)}
+                            className="text-slate-500 hover:text-rose-400 ml-1 cursor-pointer font-bold transition-colors"
+                            title="Remove from slot"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -517,7 +740,7 @@ function WeeklyPlannerView() {
                   value=""
                   onChange={(e) => {
                     if (e.target.value) {
-                      addSlotRecipe(selectedDayIndex, slot.id, e.target.value)
+                      addSlotRecipe(activeDayIndex, slot.id, e.target.value, overrideDate || undefined)
                     }
                   }}
                   className="text-xs px-3 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none cursor-pointer"
@@ -540,15 +763,26 @@ function WeeklyPlannerView() {
                 </select>
               </div>
 
-              {/* Multi-Recipe Ingredients & Pre-Prep Combined Breakdown */}
+              {/* Multi-Recipe Ingredients & Pre-Prep Combined Breakdown (Scaled) */}
               {slotRecipes.length > 0 ? (
                 <div className="bg-slate-950/80 border border-slate-850 p-3 rounded-2xl space-y-2 text-xs">
-                  {/* Aggregated Raw Ingredients for this Slot */}
                   {(() => {
-                    const slotIngs: Record<string, number> = {}
-                    slotRecipes.forEach((r) => {
-                      r.ingredients.forEach((ing) => {
-                        slotIngs[ing.ingredientId] = (slotIngs[ing.ingredientId] || 0) + ing.quantity
+                    const slotIngs: Record<string, { normal: number; min: number }> = {}
+                    dishes.forEach((dish) => {
+                      const r = recipes.find((rc) => rc.id === dish.recipeId)
+                      if (!r) return
+                      const p = dish.peopleCount && dish.peopleCount > 0 ? dish.peopleCount : slotPeople
+                      r.ingredients.forEach((ingRef) => {
+                        const ing = ingredients.find((i) => i.id === ingRef.ingredientId)
+                        const rule = resolveEffectiveScalingRule(ingRef, ing)
+                        const mult = computeScaleMultiplier(p, rule, dish.scaleFactorOverride ?? slotScaleOverride)
+                        const n = roundQty(ingRef.quantity * mult)
+                        const m = roundQty((ingRef.minQuantity ?? ingRef.quantity) * mult)
+                        const prev = slotIngs[ingRef.ingredientId] ?? { normal: 0, min: 0 }
+                        slotIngs[ingRef.ingredientId] = {
+                          normal: roundQty(prev.normal + n),
+                          min: roundQty(prev.min + m),
+                        }
                       })
                     })
                     const entries = Object.entries(slotIngs)
@@ -556,13 +790,23 @@ function WeeklyPlannerView() {
 
                     return (
                       <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Raw Groceries:</span>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">
+                          Scaled Ingredients ({slotPeople}p{slotScaleOverride ? ` · ${slotScaleOverride}×` : ''}):
+                        </span>
                         <div className="flex flex-wrap gap-1">
                           {entries.map(([ingId, qty], idx) => {
                             const ing = ingredients.find((i) => i.id === ingId)
+                            const stock = ing?.stockQuantity ?? 0
+                            const statusCls =
+                              stock < qty.min
+                                ? 'border-rose-700/60 text-rose-300 bg-rose-950/30'
+                                : stock < qty.normal
+                                ? 'border-amber-700/50 text-amber-300 bg-amber-950/20'
+                                : 'border-slate-800 text-slate-300 bg-slate-900'
                             return (
-                              <span key={idx} className="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
-                                {ing?.name ?? 'Item'}: {qty} {ing?.unit ?? ''}
+                              <span key={idx} className={`text-[10px] font-mono px-2 py-0.5 rounded-lg border ${statusCls}`}>
+                                {ing?.name ?? 'Item'}: {qty.normal}
+                                {qty.min !== qty.normal ? ` (min ${qty.min})` : ''} {ing?.unit ?? ''}
                               </span>
                             )
                           })}
@@ -626,11 +870,12 @@ function WeeklyPlannerView() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
               {Object.entries(ingredientTotals).map(([ingId, qty]) => {
                 const ing = ingredients.find((i) => i.id === ingId)
+                const stock = ing?.stockQuantity ?? 0
                 return (
-                  <div key={ingId} className="bg-slate-950/80 p-2.5 rounded-xl border border-slate-850 flex items-center justify-between">
+                  <div key={ingId} className="bg-slate-950/80 p-2.5 rounded-xl border border-slate-850 flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-300 truncate">{ing?.name ?? 'Unknown'}</span>
                     <span className="text-xs font-mono font-bold text-cyan-400 ml-2 shrink-0">
-                      {qty} {ing?.unit ?? ''}
+                      {qty.normal}{qty.min !== qty.normal ? ` (${qty.min}m)` : ''} {ing?.unit ?? ''} · stock {stock}
                     </span>
                   </div>
                 )
@@ -740,7 +985,14 @@ function RecipesView() {
                         const ing = ingredients.find((i) => i.id === ingRef.ingredientId)
                         return (
                           <span key={idx} className="text-[10px] font-mono px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-850 text-slate-300">
-                            {ing?.name ?? 'Item'}: {ingRef.quantity} {ing?.unit ?? ''}
+                            {ing?.name ?? 'Item'}: {ingRef.quantity}
+                            {ingRef.minQuantity !== undefined && ingRef.minQuantity !== ingRef.quantity
+                              ? ` (min ${ingRef.minQuantity})`
+                              : ''}{' '}
+                            {ing?.unit ?? ''}
+                            {ingRef.scaling && ingRef.scaling.mode !== 'linear'
+                              ? ` [${ingRef.scaling.mode === 'power' ? `n^${ingRef.scaling.exponent ?? 0.65}` : ingRef.scaling.mode}]`
+                              : ''}
                           </span>
                         )
                       })}
@@ -848,7 +1100,7 @@ function RecipeEditor({
   const [calories, setCalories] = useState<number | undefined>(initial?.calories)
   const [notes, setNotes] = useState(initial?.notes ?? '')
 
-  const [recipeIngredients, setRecipeIngredients] = useState<{ ingredientId: string; quantity: number }[]>(
+  const [recipeIngredients, setRecipeIngredients] = useState<RecipeIngredient[]>(
     initial?.ingredients ?? []
   )
   const [recipePrePreps, setRecipePrePreps] = useState<{ prePrepId: string; quantity: number }[]>(
@@ -945,11 +1197,11 @@ function RecipeEditor({
       <div className="space-y-2 border-t border-slate-800 pt-3">
         <div className="flex items-center justify-between">
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Raw Ingredients Required
+            Raw Ingredients Required (1-Person Baseline: Normal, Optional Min, Scaling)
           </label>
           <button
             type="button"
-            onClick={() => setRecipeIngredients([...recipeIngredients, { ingredientId: '', quantity: 1 }])}
+            onClick={() => setRecipeIngredients([...recipeIngredients, { ingredientId: '', quantity: 100 }])}
             className="text-[10px] font-bold px-2 py-1 bg-slate-950 hover:bg-slate-900 border border-slate-800 text-cyan-400 rounded-lg cursor-pointer"
           >
             + Add Ingredient
@@ -957,15 +1209,15 @@ function RecipeEditor({
         </div>
 
         {recipeIngredients.map((row, idx) => (
-          <div key={idx} className="flex items-center gap-2">
+          <div key={idx} className="flex flex-wrap items-center gap-1.5 bg-slate-950/40 p-2 rounded-xl border border-slate-850">
             <select
               value={row.ingredientId}
               onChange={(e) => {
                 const updated = [...recipeIngredients]
-                updated[idx].ingredientId = e.target.value
+                updated[idx] = { ...updated[idx], ingredientId: e.target.value }
                 setRecipeIngredients(updated)
               }}
-              className="text-xs px-3 py-1.5 flex-1 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:outline-none cursor-pointer"
+              className="text-xs px-2.5 py-1.5 flex-1 min-w-[140px] bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:outline-none cursor-pointer"
             >
               <option value="">-- Select Ingredient --</option>
               {ingredients.map((ing) => (
@@ -980,12 +1232,76 @@ function RecipeEditor({
               value={row.quantity}
               onChange={(e) => {
                 const updated = [...recipeIngredients]
-                updated[idx].quantity = Number(e.target.value)
+                updated[idx] = { ...updated[idx], quantity: Number(e.target.value) }
                 setRecipeIngredients(updated)
               }}
-              placeholder="Qty"
-              className="text-xs px-2.5 py-1.5 w-20 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 text-center font-mono focus:outline-none"
+              placeholder="Normal"
+              title="Normal 1-person quantity"
+              className="text-xs px-2 py-1.5 w-20 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 text-center font-mono focus:outline-none"
             />
+            <input
+              type="number"
+              step="any"
+              min={0}
+              value={row.minQuantity ?? ''}
+              onChange={(e) => {
+                const updated = [...recipeIngredients]
+                updated[idx] = {
+                  ...updated[idx],
+                  minQuantity: e.target.value === '' ? undefined : Number(e.target.value),
+                }
+                setRecipeIngredients(updated)
+              }}
+              placeholder="Min"
+              title="Minimum 1-person quantity (blank = same as Normal)"
+              className="text-xs px-2 py-1.5 w-16 bg-slate-950 border border-slate-800 rounded-xl text-amber-300 text-center font-mono focus:outline-none"
+            />
+            <select
+              value={row.scaling?.mode ?? 'auto'}
+              onChange={(e) => {
+                const mode = e.target.value
+                const updated = [...recipeIngredients]
+                if (mode === 'auto') {
+                  const { scaling: _drop, ...rest } = updated[idx]
+                  updated[idx] = rest
+                } else {
+                  updated[idx] = {
+                    ...updated[idx],
+                    scaling: {
+                      mode: mode as IngredientScaleMode,
+                      ...(mode === 'power' ? { exponent: updated[idx].scaling?.exponent ?? 0.65 } : {}),
+                    },
+                  }
+                }
+                setRecipeIngredients(updated)
+              }}
+              className="text-[11px] px-2 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-indigo-300 cursor-pointer"
+              title="Multi-person scaling mode"
+            >
+              <option value="auto">Scale: Auto</option>
+              <option value="linear">Linear (n×)</option>
+              <option value="power">Sublinear (n^0.65)</option>
+              <option value="fixed">Fixed (1×)</option>
+            </select>
+            {row.scaling?.mode === 'power' && (
+              <input
+                type="number"
+                step="0.05"
+                min={0}
+                max={1.5}
+                value={row.scaling.exponent ?? 0.65}
+                onChange={(e) => {
+                  const updated = [...recipeIngredients]
+                  updated[idx] = {
+                    ...updated[idx],
+                    scaling: { mode: 'power', exponent: Number(e.target.value) },
+                  }
+                  setRecipeIngredients(updated)
+                }}
+                title="Exponent (e.g. 0.65)"
+                className="text-xs px-1.5 py-1.5 w-14 bg-slate-950 border border-slate-800 rounded-xl text-indigo-300 text-center font-mono"
+              />
+            )}
             <button
               type="button"
               onClick={() => setRecipeIngredients(recipeIngredients.filter((_, i) => i !== idx))}
@@ -1112,9 +1428,11 @@ function IngredientsView() {
               )}
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-slate-100 truncate">{ing.name}</h4>
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-cyan-400 shrink-0">
-                  {ing.unit}
-                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800 text-emerald-300">
+                    {ing.stockQuantity ?? 0} {ing.unit}
+                  </span>
+                </div>
               </div>
               <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{ing.category}</p>
               {ing.notes && <p className="text-xs text-slate-400 italic">{ing.notes}</p>}
@@ -1187,17 +1505,36 @@ function IngredientEditor({
 }) {
   const [name, setName] = useState(initial?.name ?? '')
   const [category, setCategory] = useState(initial?.category ?? 'Produce')
-  const [unit, setUnit] = useState(initial?.unit ?? 'grams')
+  const [unit, setUnit] = useState(initial?.unit ?? 'g')
+  const [stockQuantity, setStockQuantity] = useState<string>(String(initial?.stockQuantity ?? 0))
+  const [shelfLifeDays, setShelfLifeDays] = useState<string>(
+    initial?.shelfLifeDays !== undefined ? String(initial.shelfLifeDays) : ''
+  )
+  const [expiresAt, setExpiresAt] = useState(initial?.expiresAt ?? '')
+  const [scaleMode, setScaleMode] = useState<'auto' | IngredientScaleMode>(
+    initial?.defaultScaling?.mode ?? 'auto'
+  )
   const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? '')
   const [notes, setNotes] = useState(initial?.notes ?? '')
 
   const handleSave = () => {
     if (!name.trim()) return
+    const parsedStock = Number(stockQuantity)
+    const parsedShelf = shelfLifeDays.trim() ? Number(shelfLifeDays) : undefined
+    const defaultScaling: IngredientScalingRule | undefined =
+      scaleMode === 'auto'
+        ? undefined
+        : { mode: scaleMode, ...(scaleMode === 'power' ? { exponent: 0.65 } : {}) }
     onSave({
       id: initial?.id ?? crypto.randomUUID(),
       name: name.trim(),
       category: category.trim(),
-      unit: unit.trim(),
+      unit: unit.trim() || 'g',
+      stockQuantity: Number.isFinite(parsedStock) && parsedStock >= 0 ? parsedStock : 0,
+      lastWeighedAt: new Date().toISOString(),
+      shelfLifeDays: parsedShelf !== undefined && Number.isFinite(parsedShelf) ? parsedShelf : undefined,
+      expiresAt: expiresAt.trim() || undefined,
+      defaultScaling,
       imageUrl: imageUrl.trim() || undefined,
       notes: notes.trim() || undefined,
     })
@@ -1223,20 +1560,68 @@ function IngredientEditor({
             type="text"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            placeholder="Produce, Dairy, Spices"
+            placeholder="Produce, Dairy, Spices, Oils"
             className="text-xs px-3 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:outline-none"
           />
         </div>
         <div>
-          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Unit</label>
+          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Unit (g / ml / pcs)</label>
           <input
             type="text"
             value={unit}
             onChange={(e) => setUnit(e.target.value)}
-            placeholder="grams, kg, tbsp, pcs"
+            placeholder="g, ml, pcs"
             className="text-xs px-3 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:outline-none"
           />
         </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2">
+        <div>
+          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Weighed Stock</label>
+          <input
+            type="number"
+            step="any"
+            min={0}
+            value={stockQuantity}
+            onChange={(e) => setStockQuantity(e.target.value)}
+            className="text-xs px-2.5 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-emerald-300 font-mono focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Shelf Life (days)</label>
+          <input
+            type="number"
+            min={0}
+            value={shelfLifeDays}
+            onChange={(e) => setShelfLifeDays(e.target.value)}
+            placeholder="e.g. 5"
+            className="text-xs px-2.5 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 font-mono focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Default Scale</label>
+          <select
+            value={scaleMode}
+            onChange={(e) => setScaleMode(e.target.value as 'auto' | IngredientScaleMode)}
+            className="text-[11px] px-2 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-indigo-300 cursor-pointer"
+          >
+            <option value="auto">Auto (cat)</option>
+            <option value="linear">Linear</option>
+            <option value="power">Power 0.65</option>
+            <option value="fixed">Fixed 1×</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <label className="text-[10px] font-bold text-slate-400 uppercase block mb-1">Explicit Expiry Date (Optional)</label>
+        <input
+          type="date"
+          value={expiresAt}
+          onChange={(e) => setExpiresAt(e.target.value)}
+          className="text-xs px-3 py-2 w-full bg-slate-950 border border-slate-800 rounded-xl text-slate-200 font-mono focus:outline-none"
+        />
       </div>
 
       <div>

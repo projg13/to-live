@@ -199,13 +199,20 @@ test('MCP protocol server handles AppSnapshot format end-to-end', async () => {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
 
       const { tools } = await client.listTools()
-      assert.equal(tools.length, 35)
+      assert.equal(tools.length, 49)
       assert.ok(tools.some((t) => t.name === 'reorder_routine_tasks'))
       assert.ok(tools.some((t) => t.name === 'get_schedule'))
       assert.ok(tools.some((t) => t.name === 'confirm_anchor'))
       assert.ok(tools.some((t) => t.name === 'recalculate_schedule'))
       assert.ok(tools.some((t) => t.name === 'go_to_pin'))
       assert.ok(tools.some((t) => t.name === 'create_adhoc_from_task'))
+      assert.ok(tools.some((t) => t.name === 'list_eating_slots'))
+      assert.ok(tools.some((t) => t.name === 'update_pantry_stock'))
+      assert.ok(tools.some((t) => t.name === 'upsert_recipe'))
+      assert.ok(tools.some((t) => t.name === 'set_meal_slot'))
+      assert.ok(tools.some((t) => t.name === 'mark_meal_cooked'))
+      assert.ok(tools.some((t) => t.name === 'get_kitchen_overview'))
+      assert.ok(tools.some((t) => t.name === 'manage_shopping_list'))
 
       const tRes = await client.callTool({
         name: 'create_task',
@@ -490,6 +497,186 @@ test('scheduleOps solves daily schedule and mutates execution state cleanly', as
   })
 })
 
+test('Kitchen MCP tools handle non-linear scaling, Auto-Stretch walls, dateOverrides, cook deductions & shopping restock', async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, 'kitchen-state.json')
+    await fs.writeFile(filePath, JSON.stringify({}), 'utf8')
+
+    const prevStateFile = process.env.TO_LIVE_STATE_FILE
+    process.env.TO_LIVE_STATE_FILE = filePath
+
+    const server = createToLiveMcpServer()
+    const client = new Client({ name: 'kitchen-test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+
+    const callKitchen = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, undefined, `Expected ${name} to succeed, got: ${JSON.stringify(res)}`)
+      return JSON.parse((res.content as { text: string }[])[0].text)
+    }
+
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+      // 1. Add custom eating slot
+      const slotRes = await callKitchen('manage_eating_slots', {
+        action: 'upsert',
+        slotId: 'post_workout',
+        name: 'Post-Workout',
+        scheduledTime: '10:30',
+        icon: '💪',
+      })
+      assert.ok(slotRes.eatingSlots.some((s: { id: string }) => s.id === 'post_workout'))
+
+      // 2. Add ingredients: Protein (linear default) & Spices (sublinear power=0.65 default)
+      const chickenRes = await callKitchen('upsert_ingredient', {
+        name: 'Chicken Breast',
+        category: 'Protein',
+        unit: 'g',
+        stockQuantity: 500,
+      })
+      const spiceRes = await callKitchen('upsert_ingredient', {
+        name: 'Garam Masala',
+        category: 'Spices',
+        unit: 'g',
+        stockQuantity: 200,
+      })
+      const chickenId = chickenRes.ingredient.id as string
+      const spiceId = spiceRes.ingredient.id as string
+
+      // 3. Create recipe with 1-person normal & min quantities
+      const recipeRes = await callKitchen('upsert_recipe', {
+        title: 'Spicy Chicken',
+        mealGroup: 'lunch',
+        ingredients: [
+          { ingredientId: chickenId, quantity: 200, minQuantity: 150 },
+          { ingredientId: spiceId, quantity: 10, minQuantity: 6 },
+        ],
+      })
+      const recipeId = recipeRes.recipe.id as string
+
+      // 4. Plan recurring Monday (1p) & Tuesday (2p), plus one-off date override on 2026-06-08 (3p)
+      await callKitchen('set_meal_slot', {
+        slotId: 'lunch',
+        dayIndex: 0, // Monday
+        action: 'replace',
+        recipeIds: [recipeId],
+        peopleCount: 1,
+      })
+      await callKitchen('set_meal_slot', {
+        slotId: 'lunch',
+        dayIndex: 1, // Tuesday
+        action: 'replace',
+        recipeIds: [recipeId],
+        peopleCount: 2,
+      })
+      await callKitchen('set_meal_slot', {
+        slotId: 'lunch',
+        date: '2026-06-08',
+        action: 'replace',
+        recipeIds: [recipeId],
+        peopleCount: 3,
+      })
+
+      // Verify 2026-06-08 override scales chicken 3x (600g) & Garam Masala sublinearly (round(3^0.65)=2.04 -> 20.4g)
+      const overridePlan = await callKitchen('get_menu_plan', {
+        date: '2026-06-08',
+        daysCount: 1,
+        timezone: 'UTC',
+      })
+      assert.equal(overridePlan.data.days[0].isDateOverride, true)
+      const overrideLunch = overridePlan.data.days[0].slots.find((s: { slotId: string }) => s.slotId === 'lunch')
+      const scaledChicken = overrideLunch.dishes[0].scaledIngredients.find(
+        (i: { ingredientId: string }) => i.ingredientId === chickenId
+      )
+      const scaledSpice = overrideLunch.dishes[0].scaledIngredients.find(
+        (i: { ingredientId: string }) => i.ingredientId === spiceId
+      )
+      assert.equal(scaledChicken.normalQty, 600)
+      assert.equal(scaledSpice.normalQty, 20.4)
+
+      // Recurring Monday weekday template must remain untouched at 1 person
+      const templateMon = await callKitchen('get_menu_plan', { dayIndex: 0 })
+      const monLunch = templateMon.data.days[0].slots.find((s: { slotId: string }) => s.slotId === 'lunch')
+      assert.equal(monLunch.peopleCount, 1)
+
+      // Clear date override so 2026-06-08 falls back to Monday (1p: 200g normal / 150g min)
+      await callKitchen('set_meal_slot', {
+        date: '2026-06-08',
+        action: 'clear_date_override',
+      })
+
+      // 5. Auto-Stretch: 500g stock covers Mon(200/150) + Tue(400/300) = 600 normal, 450 min -> tight, ZERO walls!
+      const tightOverview = await callKitchen('get_kitchen_overview', {
+        baseDate: '2026-06-08',
+        horizonDays: 2,
+        timezone: 'UTC',
+      })
+      assert.equal(tightOverview.data.wallWarnings.length, 0)
+      assert.ok(tightOverview.data.tightDishesCount >= 1)
+
+      // Lower stock to 400g -> cumulative min over Mon+Tue is 450g > 400g -> Tue hits a Wall!
+      await callKitchen('update_pantry_stock', {
+        updates: [{ ingredientId: chickenId, stockQuantity: 400 }],
+      })
+      const wallOverview = await callKitchen('get_kitchen_overview', {
+        baseDate: '2026-06-08',
+        horizonDays: 2,
+        timezone: 'UTC',
+      })
+      assert.equal(wallOverview.data.wallWarnings.length, 1)
+      assert.equal(wallOverview.data.wallWarnings[0].date, '2026-06-09')
+      assert.equal(wallOverview.data.wallWarnings[0].shortages[0].shortfallMin, 50)
+
+      // 6. Mark Monday lunch cooked -> deducts 200g (400 -> 200)
+      await callKitchen('mark_meal_cooked', {
+        slotId: 'lunch',
+        date: '2026-06-08',
+        timezone: 'UTC',
+      })
+      const afterCookIngs = await callKitchen('list_ingredients', { search: 'Chicken' })
+      assert.equal(afterCookIngs.data[0].stockQuantity, 200)
+
+      // 7. Shopping list 7-day horizon (covers Mon+Tue regardless of today), manual item, check-off + apply purchased
+      await callKitchen('manage_shopping_list', { action: 'set_horizon', horizonDays: 7 })
+      await callKitchen('manage_shopping_list', {
+        action: 'add_manual',
+        name: 'Paper Towels',
+        quantity: 2,
+        unit: 'rolls',
+      })
+      await callKitchen('manage_shopping_list', {
+        action: 'toggle_item',
+        ingredientId: chickenId,
+        checked: true,
+        boughtQty: 500,
+      })
+      const restockRes = await callKitchen('manage_shopping_list', {
+        action: 'apply_purchased',
+        timezone: 'UTC',
+      })
+      assert.equal(restockRes.restocked.length, 1)
+      assert.equal(restockRes.restocked[0].addedQty, 500)
+      const afterRestockIngs = await callKitchen('list_ingredients', { search: 'Chicken' })
+      assert.equal(afterRestockIngs.data[0].stockQuantity, 700)
+
+      const postRestockOverview = await callKitchen('get_kitchen_overview', {
+        baseDate: '2026-06-09',
+        horizonDays: 1,
+        timezone: 'UTC',
+      })
+      assert.equal(postRestockOverview.data.wallWarnings.length, 0)
+    } finally {
+      await Promise.all([client.close(), server.close()])
+      if (prevStateFile === undefined) {
+        delete process.env.TO_LIVE_STATE_FILE
+      } else {
+        process.env.TO_LIVE_STATE_FILE = prevStateFile
+      }
+    }
+  })
+})
+
 test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state optimistic sync', async () => {
   await withTempDir(async (dir) => {
     const filePath = path.join(dir, 'http-state.json')
@@ -650,7 +837,7 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         await listToolsRes.text(),
         listToolsRes.headers.get('content-type')
       ) as { result: { tools: Array<{ name: string }> } }
-      assert.equal(listJson.result.tools.length, 35)
+      assert.equal(listJson.result.tools.length, 49)
 
       const createTaskRes = await fetch(`${publicUrl}/mcp`, {
         method: 'POST',

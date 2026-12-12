@@ -1,36 +1,32 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { Ingredient, PrePrepItem, Recipe, WeekMenuPlan, EatingSlot, DayMealSlot, DayMenuTemplate } from '../types/menu'
+import type {
+  Ingredient,
+  PrePrepItem,
+  Recipe,
+  EatingSlot,
+  DayMealSlot,
+  DayMenuPlan,
+  DayMenuTemplate,
+  DaySlotDish,
+  WeekMenuPlan,
+  ShoppingListState,
+  ShoppingListManualItem,
+  MealCookedLog,
+} from '../types/menu'
 import { getSlotRecipeIds } from '../types/menu'
+import {
+  DEFAULT_EATING_SLOTS,
+  MENU_DAY_NAMES,
+  applyMarkMealCooked,
+  applyShoppingRestock,
+  applySlotMutation,
+  createDefaultShoppingListState,
+  createEmptyWeekPlan,
+  normalizeMenuPersistedState,
+} from '../engine/kitchenStateOps'
 
-const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-
-export const DEFAULT_EATING_SLOTS: EatingSlot[] = [
-  { id: 'breakfast', name: 'Breakfast', scheduledTime: '08:00', icon: '🌅' },
-  { id: 'lunch', name: 'Lunch', scheduledTime: '13:00', icon: '☀️' },
-  { id: 'snack', name: 'Snacks', scheduledTime: '17:00', icon: '🍿' },
-  { id: 'dinner', name: 'Dinner', scheduledTime: '20:00', icon: '🌙' },
-]
-
-function createEmptyWeekPlan(slotsList: EatingSlot[] = DEFAULT_EATING_SLOTS): WeekMenuPlan {
-  const plan: WeekMenuPlan = {}
-  DAY_NAMES.forEach((dayName, dayIndex) => {
-    const slotsMap: Record<string, DayMealSlot> = {}
-    slotsList.forEach((slot) => {
-      slotsMap[slot.id] = { recipeIds: [] }
-    })
-    plan[dayIndex] = {
-      dayIndex,
-      dayName,
-      slots: slotsMap,
-      breakfast: slotsMap['breakfast'],
-      lunch: slotsMap['lunch'],
-      dinner: slotsMap['dinner'],
-      snack: slotsMap['snack'],
-    }
-  })
-  return plan
-}
+export { DEFAULT_EATING_SLOTS }
 
 interface MenuStore {
   ingredients: Ingredient[]
@@ -39,6 +35,9 @@ interface MenuStore {
   eatingSlots: EatingSlot[]
   dayMenuTemplates: DayMenuTemplate[]
   weekPlan: WeekMenuPlan
+  dateOverrides: Record<string, DayMenuPlan>
+  shoppingList: ShoppingListState
+  cookedLogs: MealCookedLog[]
 
   // Day Menu Template Actions
   saveDayAsTemplate: (dayIndex: number, templateName: string) => void
@@ -51,10 +50,12 @@ interface MenuStore {
   deleteEatingSlot: (id: string) => void
   reorderEatingSlots: (newSlots: EatingSlot[]) => void
 
-  // Ingredients CRUD
+  // Ingredients CRUD + Weighing-Machine Stock Feedback
   addIngredient: (ingredient: Ingredient) => void
   updateIngredient: (id: string, updates: Partial<Ingredient>) => void
   deleteIngredient: (id: string) => void
+  weighIngredient: (id: string, stockQuantity: number, expiresAt?: string) => void
+  adjustIngredientStock: (id: string, delta: number) => void
 
   // Pre-Prep Items CRUD
   addPrePrepItem: (item: PrePrepItem) => void
@@ -66,14 +67,55 @@ interface MenuStore {
   updateRecipe: (id: string, updates: Partial<Recipe>) => void
   deleteRecipe: (id: string) => void
 
-  // Week Plan Actions (Multi-Recipe Slot Support)
+  // Week Plan & Date Override Actions (Multi-Recipe + Scaling)
   setSlotRecipe: (dayIndex: number, slotId: string, recipeId?: string, customName?: string) => void
-  addSlotRecipe: (dayIndex: number, slotId: string, recipeId: string) => void
-  removeSlotRecipe: (dayIndex: number, slotId: string, recipeId: string) => void
-  setSlotRecipes: (dayIndex: number, slotId: string, recipeIds: string[]) => void
+  addSlotRecipe: (dayIndex: number, slotId: string, recipeId: string, date?: string) => void
+  removeSlotRecipe: (dayIndex: number, slotId: string, recipeId: string, date?: string) => void
+  setSlotRecipes: (dayIndex: number, slotId: string, recipeIds: string[], date?: string) => void
+  setSlotPeopleCount: (
+    target: { dayIndex?: number; date?: string },
+    slotId: string,
+    peopleCount: number,
+    scaleFactorOverride?: number | null
+  ) => void
+  setDishOverride: (
+    target: { dayIndex?: number; date?: string },
+    slotId: string,
+    recipeId: string,
+    updates: { peopleCount?: number; scaleFactorOverride?: number | null }
+  ) => void
+  clearDateOverride: (date: string) => void
   randomizeWeekPlan: () => void
   clearDayPlan: (dayIndex: number) => void
   clearWeekPlan: () => void
+
+  // Cooking Feedback & Shopping List Actions
+  markMealCooked: (params: {
+    date: string
+    slotId: string
+    peopleCountOverride?: number
+    usedOverrides?: Record<string, number>
+  }) => void
+  setShoppingHorizon: (days: number) => void
+  toggleShoppingItem: (key: string, checked?: boolean, boughtQty?: number) => void
+  addManualShoppingItem: (item: Omit<ShoppingListManualItem, 'id' | 'checked'>) => void
+  toggleManualShoppingItem: (id: string) => void
+  removeManualShoppingItem: (id: string) => void
+  applyShoppingToInventory: (baseDate: string) => void
+}
+
+function getMenuSnapshot(state: MenuStore) {
+  return {
+    ingredients: state.ingredients,
+    prePrepItems: state.prePrepItems,
+    recipes: state.recipes,
+    eatingSlots: state.eatingSlots,
+    dayMenuTemplates: state.dayMenuTemplates,
+    weekPlan: state.weekPlan,
+    dateOverrides: state.dateOverrides,
+    shoppingList: state.shoppingList,
+    cookedLogs: state.cookedLogs,
+  }
 }
 
 export const useMenuStore = create<MenuStore>()(
@@ -85,13 +127,15 @@ export const useMenuStore = create<MenuStore>()(
       eatingSlots: DEFAULT_EATING_SLOTS,
       dayMenuTemplates: [],
       weekPlan: createEmptyWeekPlan(),
+      dateOverrides: {},
+      shoppingList: createDefaultShoppingListState(),
+      cookedLogs: [],
 
       saveDayAsTemplate: (dayIndex, templateName) =>
         set((state) => {
           const dayPlan = state.weekPlan[dayIndex]
           if (!dayPlan || !templateName.trim()) return state
 
-          // Deep copy slots map
           const slotsCopy: Record<string, DayMealSlot> = {}
           const activeSlots = dayPlan.slots || {}
           Object.keys(activeSlots).forEach((slotId) => {
@@ -100,6 +144,9 @@ export const useMenuStore = create<MenuStore>()(
             slotsCopy[slotId] = {
               recipeId: rIds[0],
               recipeIds: [...rIds],
+              dishes: slot?.dishes ? structuredClone(slot.dishes) : undefined,
+              peopleCount: slot?.peopleCount,
+              scaleFactorOverride: slot?.scaleFactorOverride,
               customName: slot?.customName,
             }
           })
@@ -122,11 +169,10 @@ export const useMenuStore = create<MenuStore>()(
 
           const currentDay = state.weekPlan[dayIndex] || {
             dayIndex,
-            dayName: DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
+            dayName: MENU_DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
             slots: {},
           }
 
-          // Deep copy template slots into day plan
           const appliedSlots: Record<string, DayMealSlot> = {}
           Object.keys(template.slots).forEach((slotId) => {
             const slot = template.slots[slotId]
@@ -134,6 +180,9 @@ export const useMenuStore = create<MenuStore>()(
             appliedSlots[slotId] = {
               recipeId: rIds[0],
               recipeIds: [...rIds],
+              dishes: slot?.dishes ? structuredClone(slot.dishes) : undefined,
+              peopleCount: slot?.peopleCount,
+              scaleFactorOverride: slot?.scaleFactorOverride,
               customName: slot?.customName,
             }
           })
@@ -174,7 +223,9 @@ export const useMenuStore = create<MenuStore>()(
       reorderEatingSlots: (newSlots) => set({ eatingSlots: newSlots }),
 
       addIngredient: (ingredient) =>
-        set((state) => ({ ingredients: [...state.ingredients, ingredient] })),
+        set((state) => ({
+          ingredients: [...state.ingredients, { stockQuantity: 0, ...ingredient }],
+        })),
 
       updateIngredient: (id, updates) =>
         set((state) => ({
@@ -184,6 +235,36 @@ export const useMenuStore = create<MenuStore>()(
       deleteIngredient: (id) =>
         set((state) => ({
           ingredients: state.ingredients.filter((item) => item.id !== id),
+        })),
+
+      weighIngredient: (id, stockQuantity, expiresAt) =>
+        set((state) => ({
+          ingredients: state.ingredients.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  stockQuantity: Math.max(0, Math.round(stockQuantity * 100) / 100),
+                  lastWeighedAt: new Date().toISOString(),
+                  ...(expiresAt !== undefined ? { expiresAt: expiresAt || undefined } : {}),
+                }
+              : item
+          ),
+        })),
+
+      adjustIngredientStock: (id, delta) =>
+        set((state) => ({
+          ingredients: state.ingredients.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  stockQuantity: Math.max(
+                    0,
+                    Math.round(((item.stockQuantity ?? 0) + delta) * 100) / 100
+                  ),
+                  lastWeighedAt: new Date().toISOString(),
+                }
+              : item
+          ),
         })),
 
       addPrePrepItem: (item) =>
@@ -213,143 +294,92 @@ export const useMenuStore = create<MenuStore>()(
         })),
 
       setSlotRecipe: (dayIndex, slotId, recipeId, customName) =>
-        set((state) => {
-          const currentDay = state.weekPlan[dayIndex] || {
-            dayIndex,
-            dayName: DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
-            slots: {},
-          }
-
-          const existingSlot = currentDay.slots?.[slotId] || (currentDay as any)[slotId] || {}
-          const newRecipeIds = recipeId ? [recipeId] : []
-
-          const updatedSlot: DayMealSlot = {
-            ...existingSlot,
-            recipeId,
-            recipeIds: newRecipeIds,
+        set((state) =>
+          applySlotMutation(getMenuSnapshot(state), { dayIndex }, slotId, (cur) => ({
+            ...cur,
+            dishes: recipeId ? [{ recipeId, peopleCount: cur.peopleCount }] : [],
             customName,
-          }
+          }))
+        ),
 
-          const updatedSlots = {
-            ...(currentDay.slots || {}),
-            [slotId]: updatedSlot,
-          }
+      addSlotRecipe: (dayIndex, slotId, recipeId, date) =>
+        set((state) =>
+          applySlotMutation(getMenuSnapshot(state), date ? { date } : { dayIndex }, slotId, (cur) => {
+            if (cur.dishes.some((d) => d.recipeId === recipeId)) return cur
+            return {
+              ...cur,
+              dishes: [...cur.dishes, { recipeId, peopleCount: cur.peopleCount }],
+            }
+          })
+        ),
 
-          if (slotId === 'breakfast') currentDay.breakfast = updatedSlot
-          if (slotId === 'lunch') currentDay.lunch = updatedSlot
-          if (slotId === 'dinner') currentDay.dinner = updatedSlot
-          if (slotId === 'snack') currentDay.snack = updatedSlot
+      removeSlotRecipe: (dayIndex, slotId, recipeId, date) =>
+        set((state) =>
+          applySlotMutation(getMenuSnapshot(state), date ? { date } : { dayIndex }, slotId, (cur) => ({
+            ...cur,
+            dishes: cur.dishes.filter((d) => d.recipeId !== recipeId),
+          }))
+        ),
 
-          return {
-            weekPlan: {
-              ...state.weekPlan,
-              [dayIndex]: {
-                ...currentDay,
-                slots: updatedSlots,
-                [slotId]: updatedSlot,
-              },
-            },
-          }
-        }),
+      setSlotRecipes: (dayIndex, slotId, recipeIds, date) =>
+        set((state) =>
+          applySlotMutation(getMenuSnapshot(state), date ? { date } : { dayIndex }, slotId, (cur) => ({
+            ...cur,
+            dishes: recipeIds.map((recipeId): DaySlotDish => ({ recipeId, peopleCount: cur.peopleCount })),
+          }))
+        ),
 
-      addSlotRecipe: (dayIndex, slotId, recipeId) =>
+      setSlotPeopleCount: (target, slotId, peopleCount, scaleFactorOverride) =>
+        set((state) =>
+          applySlotMutation(getMenuSnapshot(state), target, slotId, (cur) => {
+            const p = Math.max(0.25, peopleCount || 1)
+            return {
+              ...cur,
+              peopleCount: p,
+              ...(scaleFactorOverride !== undefined ? { scaleFactorOverride } : {}),
+              dishes: cur.dishes.map((d) => ({
+                ...d,
+                peopleCount: p,
+                ...(scaleFactorOverride !== undefined
+                  ? {
+                      scaleFactorOverride:
+                        scaleFactorOverride === null ? undefined : scaleFactorOverride,
+                    }
+                  : {}),
+              })),
+            }
+          })
+        ),
+
+      setDishOverride: (target, slotId, recipeId, updates) =>
+        set((state) =>
+          applySlotMutation(getMenuSnapshot(state), target, slotId, (cur) => ({
+            ...cur,
+            dishes: cur.dishes.map((d) =>
+              d.recipeId === recipeId
+                ? {
+                    ...d,
+                    ...(updates.peopleCount !== undefined
+                      ? { peopleCount: Math.max(0.25, updates.peopleCount || 1) }
+                      : {}),
+                    ...(updates.scaleFactorOverride !== undefined
+                      ? {
+                          scaleFactorOverride:
+                            updates.scaleFactorOverride === null
+                              ? undefined
+                              : updates.scaleFactorOverride,
+                        }
+                      : {}),
+                  }
+                : d
+            ),
+          }))
+        ),
+
+      clearDateOverride: (date) =>
         set((state) => {
-          const currentDay = state.weekPlan[dayIndex] || {
-            dayIndex,
-            dayName: DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
-            slots: {},
-          }
-
-          const existingSlot = currentDay.slots?.[slotId] || (currentDay as any)[slotId] || {}
-          const currentRecipeIds = getSlotRecipeIds(existingSlot)
-          if (currentRecipeIds.includes(recipeId)) return state
-
-          const newRecipeIds = [...currentRecipeIds, recipeId]
-          const updatedSlot: DayMealSlot = {
-            ...existingSlot,
-            recipeId: newRecipeIds[0],
-            recipeIds: newRecipeIds,
-          }
-
-          const updatedSlots = {
-            ...(currentDay.slots || {}),
-            [slotId]: updatedSlot,
-          }
-
-          return {
-            weekPlan: {
-              ...state.weekPlan,
-              [dayIndex]: {
-                ...currentDay,
-                slots: updatedSlots,
-                [slotId]: updatedSlot,
-              },
-            },
-          }
-        }),
-
-      removeSlotRecipe: (dayIndex, slotId, recipeId) =>
-        set((state) => {
-          const currentDay = state.weekPlan[dayIndex]
-          if (!currentDay) return state
-
-          const existingSlot = currentDay.slots?.[slotId] || (currentDay as any)[slotId] || {}
-          const currentRecipeIds = getSlotRecipeIds(existingSlot)
-          const newRecipeIds = currentRecipeIds.filter((id) => id !== recipeId)
-
-          const updatedSlot: DayMealSlot = {
-            ...existingSlot,
-            recipeId: newRecipeIds[0],
-            recipeIds: newRecipeIds,
-          }
-
-          const updatedSlots = {
-            ...(currentDay.slots || {}),
-            [slotId]: updatedSlot,
-          }
-
-          return {
-            weekPlan: {
-              ...state.weekPlan,
-              [dayIndex]: {
-                ...currentDay,
-                slots: updatedSlots,
-                [slotId]: updatedSlot,
-              },
-            },
-          }
-        }),
-
-      setSlotRecipes: (dayIndex, slotId, recipeIds) =>
-        set((state) => {
-          const currentDay = state.weekPlan[dayIndex] || {
-            dayIndex,
-            dayName: DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
-            slots: {},
-          }
-
-          const existingSlot = currentDay.slots?.[slotId] || (currentDay as any)[slotId] || {}
-          const updatedSlot: DayMealSlot = {
-            ...existingSlot,
-            recipeId: recipeIds[0],
-            recipeIds: recipeIds,
-          }
-
-          const updatedSlots = {
-            ...(currentDay.slots || {}),
-            [slotId]: updatedSlot,
-          }
-
-          return {
-            weekPlan: {
-              ...state.weekPlan,
-              [dayIndex]: {
-                ...currentDay,
-                slots: updatedSlots,
-                [slotId]: updatedSlot,
-              },
-            },
-          }
+          const { [date]: _removed, ...rest } = state.dateOverrides
+          return { dateOverrides: rest }
         }),
 
       randomizeWeekPlan: () => {
@@ -364,7 +394,7 @@ export const useMenuStore = create<MenuStore>()(
         })
         const newPlan = createEmptyWeekPlan(activeSlots)
 
-        DAY_NAMES.forEach((_dayName, dayIndex) => {
+        MENU_DAY_NAMES.forEach((_dayName, dayIndex) => {
           activeSlots.forEach((slot) => {
             const available = recipes.filter((r) => r.mealGroup === slot.id)
             const pool = available.length > 0 ? available : recipes
@@ -372,7 +402,12 @@ export const useMenuStore = create<MenuStore>()(
             const selected = pool[randomIndex]
             if (selected) {
               if (!newPlan[dayIndex].slots) newPlan[dayIndex].slots = {}
-              const slotVal: DayMealSlot = { recipeId: selected.id, recipeIds: [selected.id] }
+              const slotVal: DayMealSlot = {
+                recipeId: selected.id,
+                recipeIds: [selected.id],
+                dishes: [{ recipeId: selected.id, peopleCount: 1 }],
+                peopleCount: 1,
+              }
               newPlan[dayIndex].slots[slot.id] = slotVal
               if (slot.id === 'breakfast') newPlan[dayIndex].breakfast = slotVal
               if (slot.id === 'lunch') newPlan[dayIndex].lunch = slotVal
@@ -390,12 +425,12 @@ export const useMenuStore = create<MenuStore>()(
         const rawSlots = eatingSlots.length > 0 ? eatingSlots : DEFAULT_EATING_SLOTS
         const emptySlots: Record<string, DayMealSlot> = {}
         rawSlots.forEach((slot) => {
-          emptySlots[slot.id] = { recipeIds: [] }
+          emptySlots[slot.id] = { recipeIds: [], dishes: [], peopleCount: 1 }
         })
 
         const currentDay = weekPlan[dayIndex] || {
           dayIndex,
-          dayName: DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
+          dayName: MENU_DAY_NAMES[dayIndex] || `Day ${dayIndex + 1}`,
           slots: {},
         }
 
@@ -418,36 +453,87 @@ export const useMenuStore = create<MenuStore>()(
         const { eatingSlots } = get()
         set({ weekPlan: createEmptyWeekPlan(eatingSlots) })
       },
+
+      markMealCooked: (params) =>
+        set((state) => {
+          const res = applyMarkMealCooked(getMenuSnapshot(state), params)
+          return {
+            ingredients: res.ingredients,
+            cookedLogs: res.cookedLogs,
+          }
+        }),
+
+      setShoppingHorizon: (days) =>
+        set((state) => ({
+          shoppingList: {
+            ...state.shoppingList,
+            horizonDays: Math.min(30, Math.max(1, Math.round(days))),
+          },
+        })),
+
+      toggleShoppingItem: (key, checked, boughtQty) =>
+        set((state) => {
+          const existing = state.shoppingList.purchasedMap[key]
+          const nextChecked = checked !== undefined ? checked : !existing?.checked
+          const nextMap = { ...state.shoppingList.purchasedMap }
+          if (!nextChecked && boughtQty === undefined) {
+            delete nextMap[key]
+          } else {
+            nextMap[key] = {
+              checked: nextChecked,
+              ...(boughtQty !== undefined ? { boughtQty } : existing?.boughtQty !== undefined ? { boughtQty: existing.boughtQty } : {}),
+            }
+          }
+          return {
+            shoppingList: {
+              ...state.shoppingList,
+              purchasedMap: nextMap,
+            },
+          }
+        }),
+
+      addManualShoppingItem: (item) =>
+        set((state) => ({
+          shoppingList: {
+            ...state.shoppingList,
+            manualItems: [
+              ...state.shoppingList.manualItems,
+              { ...item, id: crypto.randomUUID(), checked: false },
+            ],
+          },
+        })),
+
+      toggleManualShoppingItem: (id) =>
+        set((state) => ({
+          shoppingList: {
+            ...state.shoppingList,
+            manualItems: state.shoppingList.manualItems.map((m) =>
+              m.id === id ? { ...m, checked: !m.checked } : m
+            ),
+          },
+        })),
+
+      removeManualShoppingItem: (id) =>
+        set((state) => ({
+          shoppingList: {
+            ...state.shoppingList,
+            manualItems: state.shoppingList.manualItems.filter((m) => m.id !== id),
+          },
+        })),
+
+      applyShoppingToInventory: (baseDate) =>
+        set((state) => {
+          const res = applyShoppingRestock(getMenuSnapshot(state), baseDate)
+          return {
+            ingredients: res.ingredients,
+            shoppingList: res.shoppingList,
+          }
+        }),
     }),
     {
       name: 'to-live-menu',
-      migrate: (persistedState: any) => {
-        if (!persistedState) return persistedState
-        if (!persistedState.eatingSlots || persistedState.eatingSlots.length === 0) {
-          persistedState.eatingSlots = DEFAULT_EATING_SLOTS
-        }
-        if (!persistedState.dayMenuTemplates) {
-          persistedState.dayMenuTemplates = []
-        }
-        if (persistedState.weekPlan) {
-          Object.values(persistedState.weekPlan).forEach((dayPlan: any) => {
-            if (!dayPlan.slots) {
-              dayPlan.slots = {
-                breakfast: dayPlan.breakfast || {},
-                lunch: dayPlan.lunch || {},
-                dinner: dayPlan.dinner || {},
-                snack: dayPlan.snack || {},
-              }
-            }
-            Object.values(dayPlan.slots).forEach((s: any) => {
-              if (s && !s.recipeIds && s.recipeId) {
-                s.recipeIds = [s.recipeId]
-              }
-            })
-          })
-        }
-        return persistedState
-      },
+      version: 2,
+      migrate: (persistedState: any) => normalizeMenuPersistedState(persistedState),
     }
   )
 )

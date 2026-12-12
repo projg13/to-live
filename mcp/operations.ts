@@ -18,6 +18,11 @@ import type {
   WeekSchedule,
 } from '../src/types/scheduler.ts'
 import {
+  type MenuDataState,
+  createDefaultMenuDataState,
+  normalizeMenuPersistedState,
+} from '../src/engine/kitchenStateOps.ts'
+import {
   type LoadedStateEnvelope,
   type ZustandPersisted,
   readZustandSlice,
@@ -33,6 +38,7 @@ export const STORE_KEYS = {
   obligations: 'to-live-obligations',
   recovery: 'to-live-recovery',
   scheduler: 'to-live-scheduler',
+  menu: 'to-live-menu',
 } as const
 
 interface TasksSliceState {
@@ -96,9 +102,16 @@ export interface DomainSlices {
   obligations: ZustandPersisted<ObligationsSliceState>
   recovery: ZustandPersisted<RecoverySliceState>
   scheduler: ZustandPersisted<SchedulerSliceState>
+  menu: ZustandPersisted<MenuDataState>
 }
 
 export function extractDomainSlices(envelope: LoadedStateEnvelope): DomainSlices {
+  const rawMenu = readZustandSlice<Partial<MenuDataState>>(
+    envelope,
+    STORE_KEYS.menu,
+    createDefaultMenuDataState(),
+    2
+  )
   return {
     tasks: readZustandSlice<TasksSliceState>(envelope, STORE_KEYS.tasks, { tasks: [] }, 4),
     blocks: readZustandSlice<BlocksSliceState>(envelope, STORE_KEYS.blocks, { blocks: [] }, 2),
@@ -154,6 +167,10 @@ export function extractDomainSlices(envelope: LoadedStateEnvelope): DomainSlices
       },
       0
     ),
+    menu: {
+      state: normalizeMenuPersistedState(rawMenu.state),
+      version: 2,
+    },
   }
 }
 
@@ -166,6 +183,7 @@ export function persistDomainSlices(envelope: LoadedStateEnvelope, slices: Domai
   writeZustandSlice(envelope, STORE_KEYS.obligations, slices.obligations)
   writeZustandSlice(envelope, STORE_KEYS.recovery, slices.recovery)
   writeZustandSlice(envelope, STORE_KEYS.scheduler, slices.scheduler)
+  writeZustandSlice(envelope, STORE_KEYS.menu, slices.menu)
 }
 
 function getOrderedRoutineTaskViews(
