@@ -401,19 +401,19 @@ export function removeAdhocTask(slices: DomainSlices, input: { adhocId: string }
   }
 }
 
-export function markTaskDone(
+function resolveScheduledTarget(
   slices: DomainSlices,
   input: {
     instanceKey?: string
     taskTitle?: string
     taskId?: string
-    doneAtTime?: string | number
     dayOffset?: number
     timezone?: string
-  }
+  },
+  actionLabel: string
 ) {
   if (!input.instanceKey && !input.taskTitle && !input.taskId) {
-    throw new Error('Provide instanceKey, taskTitle, or taskId to mark a task done')
+    throw new Error(`Provide instanceKey, taskTitle, or taskId to ${actionLabel}`)
   }
 
   const nowInfo = getNowInTimezone(input.timezone)
@@ -440,8 +440,31 @@ export function markTaskDone(
     )
   }
 
-  const instanceKey = target?.instanceKey ?? input.instanceKey!
-  const dateStr = solved.date
+  return {
+    target,
+    instanceKey: target?.instanceKey ?? input.instanceKey!,
+    dateStr: solved.date,
+    nowMinutes,
+    dayIdx,
+  }
+}
+
+export function markTaskDone(
+  slices: DomainSlices,
+  input: {
+    instanceKey?: string
+    taskTitle?: string
+    taskId?: string
+    doneAtTime?: string | number
+    dayOffset?: number
+    timezone?: string
+  }
+) {
+  const { target, instanceKey, dateStr, nowMinutes, dayIdx } = resolveScheduledTarget(
+    slices,
+    input,
+    'mark a task done'
+  )
   let completionKey = `${instanceKey}:${dateStr}`
 
   if (target && target.source === 'obligation' && target.sourceId) {
@@ -668,6 +691,190 @@ export function triggerOrResolveRecovery(
   }
 }
 
+export function commitTask(
+  slices: DomainSlices,
+  input: {
+    instanceKey?: string
+    taskTitle?: string
+    taskId?: string
+    atTime?: string | number
+    dayOffset?: number
+    timezone?: string
+  }
+) {
+  const { target, instanceKey, nowMinutes } = resolveScheduledTarget(
+    slices,
+    input,
+    'commit/pin a task'
+  )
+  const atMinutes =
+    input.atTime !== undefined ? parseTimeToMinutes(input.atTime) : nowMinutes
+
+  slices.scheduler.state.committedTasks = {
+    ...slices.scheduler.state.committedTasks,
+    [instanceKey]: atMinutes,
+  }
+  slices.scheduler.state.lastCommitTime = atMinutes
+  slices.scheduler.state.resolveVersion += 1
+
+  return {
+    committed: {
+      instanceKey,
+      title: target?.title ?? instanceKey,
+      atMinutes,
+      atFormatted: formatTime(atMinutes),
+    },
+    lastCommitTime: atMinutes,
+    lastCommitFormatted: formatTime(atMinutes),
+    commitMessage: `commit/pin "${target?.title ?? instanceKey}" at ${formatTime(atMinutes)}`,
+  }
+}
+
+export function uncommitTask(
+  slices: DomainSlices,
+  input: {
+    instanceKey?: string
+    taskTitle?: string
+    taskId?: string
+    all?: boolean
+    dayOffset?: number
+    timezone?: string
+  } = {}
+) {
+  if (input.all) {
+    const count = Object.keys(slices.scheduler.state.committedTasks).length
+    slices.scheduler.state.committedTasks = {}
+    slices.scheduler.state.resolveVersion += 1
+    return {
+      uncommittedKeys: count,
+      commitMessage: `clear all ${count} committed task pins`,
+    }
+  }
+
+  let keyToDrop = input.instanceKey
+  let label = input.instanceKey
+
+  if (!keyToDrop && !input.taskTitle && !input.taskId) {
+    const keys = Object.keys(slices.scheduler.state.committedTasks)
+    if (keys.length === 1) {
+      keyToDrop = keys[0]
+      label = keys[0]
+    }
+  }
+
+  if (!keyToDrop) {
+    const resolved = resolveScheduledTarget(slices, input, 'uncommit a task')
+    keyToDrop = resolved.instanceKey
+    label = resolved.target?.title ?? resolved.instanceKey
+  }
+
+  const { [keyToDrop]: removedTime, ...rest } = slices.scheduler.state.committedTasks
+  if (removedTime === undefined) {
+    throw new Error(`No committed pin found for "${label}"`)
+  }
+  slices.scheduler.state.committedTasks = rest
+  slices.scheduler.state.resolveVersion += 1
+
+  return {
+    uncommittedInstanceKey: keyToDrop,
+    commitMessage: `uncommit "${label}"`,
+  }
+}
+
+function applyRecalibration(
+  slices: DomainSlices,
+  minutes: number,
+  dayIdx: number,
+  nextDebugTimeOverride: number | null,
+  timezone?: string
+) {
+  const nowInfo = getNowInTimezone(timezone)
+  const baseDate = slices.scheduler.state.debugDateOverride || nowInfo.dateStr
+  slices.scheduler.state.debugTimeOverride = nextDebugTimeOverride
+  slices.scheduler.state.lastDoneAt = {
+    ...slices.scheduler.state.lastDoneAt,
+    [dayIdx]: minutes,
+  }
+  slices.scheduler.state.resolveVersion += 1
+
+  const solved = solveDayAt(slices, dayIdx, baseDate, minutes)
+  return {
+    dayOffset: dayIdx,
+    date: solved.date,
+    recalculatedFromMinutes: minutes,
+    recalculatedFromFormatted: formatTime(minutes),
+    debugTimeOverride: nextDebugTimeOverride,
+    items: solved.items.map((item) => formatItemView(item, slices, solved.date)),
+    overflowItems: solved.overflowItems.map((item) =>
+      formatItemView(item, slices, solved.date)
+    ),
+    diagnostics: solved.diagnostics ?? [],
+  }
+}
+
+export function recalculateSchedule(
+  slices: DomainSlices,
+  input: {
+    timeMinutes?: string | number
+    clearTimeOverride?: boolean
+    dayOffset?: number
+    timezone?: string
+  } = {}
+) {
+  const dayIdx = input.dayOffset ?? 0
+  const nowInfo = getNowInTimezone(input.timezone)
+  const hasExplicitTime = input.timeMinutes !== undefined
+  const targetMinutes = hasExplicitTime
+    ? parseTimeToMinutes(input.timeMinutes!)
+    : nowInfo.minutes
+  const nextDebugOverride =
+    hasExplicitTime && !input.clearTimeOverride ? targetMinutes : null
+
+  const solvedView = applyRecalibration(
+    slices,
+    targetMinutes,
+    dayIdx,
+    nextDebugOverride,
+    input.timezone
+  )
+
+  return {
+    ...solvedView,
+    commitMessage: `recalculate schedule from ${formatTime(targetMinutes)}`,
+  }
+}
+
+export function goToPin(
+  slices: DomainSlices,
+  input: { dayOffset?: number; timezone?: string } = {}
+) {
+  const activeCommits = Object.entries(slices.scheduler.state.committedTasks)
+  const activeCommitTime = activeCommits[0]?.[1]
+  const commitTime = activeCommitTime ?? slices.scheduler.state.lastCommitTime ?? null
+  if (commitTime === null) {
+    throw new Error(
+      'No pinned/committed time is saved yet. Use commit_task on an active task first.'
+    )
+  }
+
+  const dayIdx = input.dayOffset ?? 0
+  const solvedView = applyRecalibration(
+    slices,
+    commitTime,
+    dayIdx,
+    commitTime,
+    input.timezone
+  )
+
+  return {
+    ...solvedView,
+    pinnedAtMinutes: commitTime,
+    pinnedAtFormatted: formatTime(commitTime),
+    committedTasks: slices.scheduler.state.committedTasks,
+    commitMessage: `go to pin (${formatTime(commitTime)}) and recalculate`,
+  }
+}
+
 export function listScheduleOverview(slices: DomainSlices) {
   return {
     dayPlans: slices.planner.state.dayPlans,
@@ -678,5 +885,9 @@ export function listScheduleOverview(slices: DomainSlices) {
     adhocTasks: slices.scheduler.state.adhocTasks,
     confirmedAnchors: slices.scheduler.state.confirmedAnchors,
     skippedTaskIds: slices.scheduler.state.skippedTaskIds,
+    committedTasks: slices.scheduler.state.committedTasks,
+    lastCommitTime: slices.scheduler.state.lastCommitTime,
+    lastDoneAt: slices.scheduler.state.lastDoneAt,
+    debugTimeOverride: slices.scheduler.state.debugTimeOverride,
   }
 }

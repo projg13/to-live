@@ -12,13 +12,17 @@ import { createToLiveMcpServer } from '../mcp/server.ts'
 import { createToLiveHttpApp } from '../mcp/httpServer.ts'
 import {
   addAdhocTask,
+  commitTask,
   confirmAnchor,
   getSchedule,
+  goToPin,
   listScheduleOverview,
   markTaskDone,
+  recalculateSchedule,
   removeAdhocTask,
   skipOrUnskipTask,
   triggerOrResolveRecovery,
+  uncommitTask,
   unmarkTaskDone,
   updateAdhocTask,
 } from '../mcp/scheduleOps.ts'
@@ -194,10 +198,12 @@ test('MCP protocol server handles AppSnapshot format end-to-end', async () => {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
 
       const { tools } = await client.listTools()
-      assert.equal(tools.length, 30)
+      assert.equal(tools.length, 34)
       assert.ok(tools.some((t) => t.name === 'reorder_routine_tasks'))
       assert.ok(tools.some((t) => t.name === 'get_schedule'))
       assert.ok(tools.some((t) => t.name === 'confirm_anchor'))
+      assert.ok(tools.some((t) => t.name === 'recalculate_schedule'))
+      assert.ok(tools.some((t) => t.name === 'go_to_pin'))
 
       const tRes = await client.callTool({
         name: 'create_task',
@@ -411,6 +417,37 @@ test('scheduleOps solves daily schedule and mutates execution state cleanly', as
     const resRec = triggerOrResolveRecovery(slices, { planId: 'rec-1', resolve: true, timezone: 'UTC' })
     assert.equal(resRec.triggered, false)
 
+    const committed = commitTask(slices, {
+      taskTitle: 'Morning Reading',
+      atTime: '08:15',
+      timezone: 'UTC',
+    })
+    assert.equal(committed.lastCommitTime, 495)
+
+    const pinnedRecalc = goToPin(slices, { dayOffset: 0, timezone: 'UTC' })
+    assert.equal(pinnedRecalc.pinnedAtMinutes, 495)
+    assert.equal(slices.scheduler.state.debugTimeOverride, 495)
+    assert.equal(slices.scheduler.state.lastDoneAt[0], 495)
+
+    const recalcAtTime = recalculateSchedule(slices, {
+      timeMinutes: '09:00',
+      dayOffset: 0,
+      timezone: 'UTC',
+    })
+    assert.equal(recalcAtTime.recalculatedFromMinutes, 540)
+    assert.equal(slices.scheduler.state.debugTimeOverride, 540)
+    assert.equal(slices.scheduler.state.lastDoneAt[0], 540)
+
+    const recalcNow = recalculateSchedule(slices, { dayOffset: 0, timezone: 'UTC' })
+    assert.equal(recalcNow.debugTimeOverride, null)
+
+    uncommitTask(slices, {})
+    assert.equal(Object.keys(slices.scheduler.state.committedTasks).length, 0)
+
+    // lastCommitTime remains available for go_to_pin even after uncommit
+    const pinAfterUncommit = goToPin(slices, { dayOffset: 0, timezone: 'UTC' })
+    assert.equal(pinAfterUncommit.pinnedAtMinutes, 495)
+
     persistDomainSlices(env, slices)
     const saved = await saveStateEnvelope(env, 'scheduleOps test', cfg)
     assert.ok(saved.version >= 1)
@@ -577,7 +614,7 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         await listToolsRes.text(),
         listToolsRes.headers.get('content-type')
       ) as { result: { tools: Array<{ name: string }> } }
-      assert.equal(listJson.result.tools.length, 30)
+      assert.equal(listJson.result.tools.length, 34)
 
       const createTaskRes = await fetch(`${publicUrl}/mcp`, {
         method: 'POST',

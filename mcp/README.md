@@ -6,13 +6,13 @@ Model Context Protocol server for `to_live` supporting both:
 
 ---
 
-## Available Tools (30)
+## Available Tools (34)
 
 - **Reference (1)**: `list_anchors_and_slots`
 - **Tasks (5)**: `list_tasks`, `get_task`, `create_task`, `update_task`, `delete_task`
 - **Blocks (7)**: `list_blocks`, `get_block`, `create_block`, `update_block`, `upsert_block_entry`, `remove_block_entry`, `delete_block`
 - **Routines (7)**: `list_routines`, `get_routine`, `create_routine`, `update_routine`, `set_routine_task_config`, `reorder_routine_tasks`, `delete_routine`
-- **Schedule & Daily Execution (10)**: `get_schedule`, `list_schedule_overview`, `add_adhoc_task`, `update_adhoc_task`, `remove_adhoc_task`, `mark_task_done`, `unmark_task_done`, `skip_task`, `confirm_anchor`, `trigger_recovery`
+- **Schedule & Daily Execution (14)**: `get_schedule`, `list_schedule_overview`, `recalculate_schedule`, `commit_task`, `uncommit_task`, `go_to_pin`, `add_adhoc_task`, `update_adhoc_task`, `remove_adhoc_task`, `mark_task_done`, `unmark_task_done`, `skip_task`, `confirm_anchor`, `trigger_recovery`
 
 ---
 

@@ -36,13 +36,17 @@ import {
 } from './operations.ts'
 import {
   addAdhocTask,
+  commitTask,
   confirmAnchor,
   getSchedule,
+  goToPin,
   listScheduleOverview,
   markTaskDone,
+  recalculateSchedule,
   removeAdhocTask,
   skipOrUnskipTask,
   triggerOrResolveRecovery,
+  uncommitTask,
   unmarkTaskDone,
   updateAdhocTask,
 } from './scheduleOps.ts'
@@ -684,6 +688,80 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
     async (args) => runWrite((slices) => triggerOrResolveRecovery(slices, args))
+  )
+
+  server.registerTool(
+    'recalculate_schedule',
+    {
+      title: 'Recalculate Schedule',
+      description:
+        'Recalculate the daily schedule from the current live clock (default) or a specified time, persisting the recalculation anchor so the web app updates.',
+      inputSchema: {
+        timeMinutes: timeInputSchema
+          .optional()
+          .describe('Optional start time override (e.g. "15:30"); omit to recalculate from now'),
+        clearTimeOverride: z
+          .boolean()
+          .optional()
+          .describe('When timeMinutes is set, reset debugTimeOverride back to live clock after recalc'),
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => recalculateSchedule(slices, args))
+  )
+
+  server.registerTool(
+    'commit_task',
+    {
+      title: 'Commit / Pin Task Start Time',
+      description:
+        'Pin/commit a scheduled task at its current or specified start time (updates lastCommitTime for go_to_pin).',
+      inputSchema: {
+        instanceKey: z.string().min(1).optional(),
+        taskTitle: z.string().min(1).optional(),
+        taskId: z.string().min(1).optional(),
+        atTime: timeInputSchema.optional().describe('Optional pin time; defaults to now/active override'),
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => commitTask(slices, args))
+  )
+
+  server.registerTool(
+    'uncommit_task',
+    {
+      title: 'Uncommit / Unpin Task',
+      description: 'Remove a pinned/committed task lock (or clear all pins with all=true).',
+      inputSchema: {
+        instanceKey: z.string().min(1).optional(),
+        taskTitle: z.string().min(1).optional(),
+        taskId: z.string().min(1).optional(),
+        all: z.boolean().optional().describe('Set true to clear all active task pins'),
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => uncommitTask(slices, args))
+  )
+
+  server.registerTool(
+    'go_to_pin',
+    {
+      title: 'Go To Pin (Recalculate from Commit Time)',
+      description:
+        'Snap back to the active pinned/committed time (lastCommitTime) and recalculate the schedule from that pinned time.',
+      inputSchema: {
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => goToPin(slices, args))
   )
 
   return server
