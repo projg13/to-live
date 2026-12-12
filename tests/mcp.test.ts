@@ -636,8 +636,23 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         createTaskRes.headers.get('content-type')
       ) as { result: { content: Array<{ text: string }> } }
       assert.match(createTaskJson.result.content[0].text, /Remote Task/)
+      assert.match(createTaskJson.result.content[0].text, /syncedToCloud/)
 
-      // 8. /api/state CORS, auth, privacy, and optimistic concurrency
+      // 8. /api/state/version, /api/state CORS, auth, privacy, and optimistic concurrency
+      const versionUnauth = await fetch(`${publicUrl}/api/state/version`)
+      assert.equal(versionUnauth.status, 401)
+
+      const versionAllowed = await fetch(`${publicUrl}/api/state/version`, {
+        headers: {
+          Authorization: `Bearer ${syncToken}`,
+          Origin: 'https://projg13.github.io',
+        },
+      })
+      assert.equal(versionAllowed.status, 200)
+      assert.equal(versionAllowed.headers.get('access-control-allow-origin'), 'https://projg13.github.io')
+      const verJson = (await versionAllowed.json()) as { version: number; updatedAt: string }
+      assert.equal(verJson.version, 2)
+
       const stateGetAllowed = await fetch(`${publicUrl}/api/state`, {
         headers: {
           Authorization: `Bearer ${syncToken}`,
@@ -692,6 +707,12 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         }),
       })
       assert.equal(okPut.status, 200)
+      const versionAfterPut = await fetch(`${publicUrl}/api/state/version`, {
+        headers: { Authorization: `Bearer ${syncToken}` },
+      })
+      const verAfterJson = (await versionAfterPut.json()) as { version: number }
+      assert.equal(verAfterJson.version, 3)
+
       const persistedAfterSync = JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<
         string,
         string

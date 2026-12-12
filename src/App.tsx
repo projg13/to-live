@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react'
-import { initCloudSync } from './cloudSync'
+import {
+  initCloudSync,
+  subscribeCloudSyncStatus,
+  syncWithCloud,
+  type CloudSyncStatus,
+} from './cloudSync'
 import AnchorPanel from './components/AnchorPanel'
 import AdhocPanel from './components/AdhocPanel'
 import Dashboard from './components/Dashboard'
@@ -43,8 +48,21 @@ type ManagePanel = (typeof manageItems)[number]['id']
 function App() {
   const [tab, setTab] = useState<'dashboard' | 'manage' | 'menu'>('dashboard')
   const [activePanel, setActivePanel] = useState<ManagePanel>('Routines')
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus | null>(null)
 
-  useEffect(() => initCloudSync(), [])
+  useEffect(() => {
+    const unsubSync = subscribeCloudSyncStatus(setCloudStatus)
+    const stopSync = initCloudSync()
+    return () => {
+      stopSync()
+      unsubSync()
+    }
+  }, [])
+
+  const openCloudSettings = () => {
+    setTab('manage')
+    setActivePanel('Settings')
+  }
 
   const categories = [
     { key: 'core', title: 'Templates & Slot Bearers' },
@@ -56,38 +74,80 @@ function App() {
     <div className="min-h-screen bg-[#0b0f19] text-slate-100 font-sans pb-12 transition-colors duration-300">
       {/* Top Segmented Controls */}
       <header className="border-b border-slate-900/80 bg-[#0b0f19]/85 backdrop-blur-xl sticky top-0 z-30 px-4 py-3 shadow-sm shadow-slate-950/40">
-        <nav className="flex justify-center p-1 bg-slate-950/90 rounded-2xl max-w-lg mx-auto border border-slate-800/80 shadow-inner">
-          <button
-            onClick={() => setTab('dashboard')}
-            className={`flex-1 py-2 px-3 text-center text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${
-              tab === 'dashboard'
-                ? 'bg-slate-900 text-cyan-400 shadow-md shadow-cyan-950/40 border border-slate-750'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30'
-            }`}
-          >
-            <span>📊</span> Dashboard
-          </button>
-          <button
-            onClick={() => setTab('manage')}
-            className={`flex-1 py-2 px-3 text-center text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${
-              tab === 'manage'
-                ? 'bg-slate-900 text-cyan-400 shadow-md shadow-cyan-950/40 border border-slate-750'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30'
-            }`}
-          >
-            <span>🎛️</span> Manage
-          </button>
-          <button
-            onClick={() => setTab('menu')}
-            className={`flex-1 py-2 px-3 text-center text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${
-              tab === 'menu'
-                ? 'bg-slate-900 text-cyan-400 shadow-md shadow-cyan-950/40 border border-slate-750'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30'
-            }`}
-          >
-            <span>🥗</span> Menu
-          </button>
-        </nav>
+        <div className="max-w-2xl mx-auto flex items-center justify-center gap-2">
+          <nav className="flex-1 flex justify-center p-1 bg-slate-950/90 rounded-2xl max-w-lg border border-slate-800/80 shadow-inner">
+            <button
+              onClick={() => setTab('dashboard')}
+              className={`flex-1 py-2 px-3 text-center text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${
+                tab === 'dashboard'
+                  ? 'bg-slate-900 text-cyan-400 shadow-md shadow-cyan-950/40 border border-slate-750'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30'
+              }`}
+            >
+              <span>📊</span> Dashboard
+            </button>
+            <button
+              onClick={() => setTab('manage')}
+              className={`flex-1 py-2 px-3 text-center text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${
+                tab === 'manage'
+                  ? 'bg-slate-900 text-cyan-400 shadow-md shadow-cyan-950/40 border border-slate-750'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30'
+              }`}
+            >
+              <span>🎛️</span> Manage
+            </button>
+            <button
+              onClick={() => setTab('menu')}
+              className={`flex-1 py-2 px-3 text-center text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 active:scale-95 ${
+                tab === 'menu'
+                  ? 'bg-slate-900 text-cyan-400 shadow-md shadow-cyan-950/40 border border-slate-750'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/30'
+              }`}
+            >
+              <span>🥗</span> Menu
+            </button>
+          </nav>
+
+          {cloudStatus && (
+            <button
+              onClick={() => {
+                if (!cloudStatus.configured || cloudStatus.state === 'conflict' || cloudStatus.state === 'error') {
+                  openCloudSettings()
+                } else {
+                  void syncWithCloud()
+                }
+              }}
+              title={
+                !cloudStatus.configured
+                  ? 'Click to configure Cloud Sync (MCP & Gemini)'
+                  : cloudStatus.lastError ?? `Cloud Sync ${cloudStatus.state} (v${cloudStatus.serverVersion}) — click to sync now`
+              }
+              className={`shrink-0 px-2.5 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider border transition-all cursor-pointer active:scale-95 ${
+                !cloudStatus.configured
+                  ? 'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-cyan-300'
+                  : cloudStatus.state === 'synced'
+                  ? 'bg-emerald-950/30 text-emerald-400 border-emerald-800/40 hover:bg-emerald-950/50'
+                  : cloudStatus.state === 'syncing'
+                  ? 'bg-cyan-950/30 text-cyan-300 border-cyan-800/40'
+                  : cloudStatus.state === 'conflict'
+                  ? 'bg-amber-950/40 text-amber-300 border-amber-700/50 animate-pulse'
+                  : cloudStatus.state === 'error'
+                  ? 'bg-rose-950/40 text-rose-300 border-rose-700/50'
+                  : 'bg-slate-950/80 text-slate-400 border-slate-800'
+              }`}
+            >
+              {!cloudStatus.configured
+                ? '☁️ Sync Off'
+                : cloudStatus.state === 'syncing'
+                ? '☁️ Syncing'
+                : cloudStatus.state === 'conflict'
+                ? '☁️ Conflict'
+                : cloudStatus.state === 'error'
+                ? '☁️ Sync Err'
+                : `☁️ Live v${cloudStatus.serverVersion}`}
+            </button>
+          )}
+        </div>
       </header>
 
       {/* Content */}

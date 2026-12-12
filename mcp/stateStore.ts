@@ -60,6 +60,32 @@ export interface StateBackendConfig {
 }
 
 let stateWriteQueue: Promise<unknown> = Promise.resolve()
+const cachedMetaByBackend = new Map<string, { version: number; updatedAt: string }>()
+
+function backendCacheKey(config: StateBackendConfig): string {
+  if (config.stateFile) return `file:${path.resolve(config.stateFile)}`
+  return `gh:${config.githubOwner ?? ''}/${config.githubRepo ?? ''}:${config.githubBranch ?? ''}`
+}
+
+function cacheStateMeta(
+  config: StateBackendConfig,
+  version: number,
+  updatedAt: string
+): { version: number; updatedAt: string } {
+  const meta = { version, updatedAt }
+  cachedMetaByBackend.set(backendCacheKey(config), meta)
+  return meta
+}
+
+/** Returns cached `{ version, updatedAt }` when warm so lightweight polls avoid redundant GCS reads. */
+export async function getStateSyncMeta(
+  config: StateBackendConfig = resolveBackendConfig()
+): Promise<{ version: number; updatedAt: string }> {
+  const cached = cachedMetaByBackend.get(backendCacheKey(config))
+  if (cached) return cached
+  const envelope = await loadStateEnvelope(config)
+  return cacheStateMeta(config, envelope.version, envelope.updatedAt)
+}
 
 /** Serializes state read-modify-write sequences within the process. */
 export function withStateWriteLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -385,11 +411,13 @@ export async function loadStateEnvelope(
     const resolvedPath = path.resolve(config.stateFile)
     try {
       const raw = await fs.readFile(resolvedPath, 'utf8')
-      return parseEnvelopePayload(raw, 'file', resolvedPath)
+      const env = parseEnvelopePayload(raw, 'file', resolvedPath)
+      cacheStateMeta(config, env.version, env.updatedAt)
+      return env
     } catch (err) {
       const nodeErr = err as NodeJS.ErrnoException
       if (nodeErr.code === 'ENOENT') {
-        return {
+        const empty: LoadedStateEnvelope = {
           mode: 'file',
           sourceLabel: resolvedPath,
           format: 'backup-map',
@@ -397,6 +425,8 @@ export async function loadStateEnvelope(
           updatedAt: new Date(0).toISOString(),
           stores: {},
         }
+        cacheStateMeta(config, empty.version, empty.updatedAt)
+        return empty
       }
       throw err
     }
@@ -411,16 +441,20 @@ export async function loadStateEnvelope(
   if (newest?.filename) {
     const snap = await githubGetFile(owner, repo, token, newest.filename, branch)
     if (snap) {
-      return parseEnvelopePayload(snap.content, 'github', `${owner}/${repo}:${newest.filename}`)
+      const env = parseEnvelopePayload(snap.content, 'github', `${owner}/${repo}:${newest.filename}`)
+      cacheStateMeta(config, env.version, env.updatedAt)
+      return env
     }
   }
 
   const legacy = await githubGetFile(owner, repo, token, 'state.json', branch)
   if (legacy) {
-    return parseEnvelopePayload(legacy.content, 'github', `${owner}/${repo}:state.json`)
+    const env = parseEnvelopePayload(legacy.content, 'github', `${owner}/${repo}:state.json`)
+    cacheStateMeta(config, env.version, env.updatedAt)
+    return env
   }
 
-  return {
+  const empty: LoadedStateEnvelope = {
     mode: 'github',
     sourceLabel: `${owner}/${repo}:new`,
     format: 'backup-map',
@@ -428,6 +462,8 @@ export async function loadStateEnvelope(
     updatedAt: new Date(0).toISOString(),
     stores: {},
   }
+  cacheStateMeta(config, empty.version, empty.updatedAt)
+  return empty
 }
 
 export async function saveStateEnvelope(
@@ -445,6 +481,7 @@ export async function saveStateEnvelope(
     const tmpPath = `${resolvedPath}.tmp-${process.pid}-${Date.now()}`
     await fs.writeFile(tmpPath, serialized, 'utf8')
     await fs.rename(tmpPath, resolvedPath)
+    cacheStateMeta(config, envelope.version, envelope.updatedAt)
     return { savedTo: resolvedPath, version: envelope.version, updatedAt: envelope.updatedAt }
   }
 
@@ -489,6 +526,7 @@ export async function saveStateEnvelope(
     branch
   )
 
+  cacheStateMeta(config, envelope.version, envelope.updatedAt)
   return {
     savedTo: `${owner}/${repo}:${filename}`,
     version: envelope.version,

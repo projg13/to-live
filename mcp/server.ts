@@ -126,10 +126,16 @@ function formatError(err: unknown) {
 }
 
 export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpServer {
-  const server = new McpServer({
-    name: 'to-live-mcp',
-    version: '1.0.0',
-  })
+  const server = new McpServer(
+    {
+      name: 'to-live-mcp',
+      version: '1.0.0',
+    },
+    {
+      instructions:
+        'You are connected to the shared to_live Cloud Run backend. Any write tool call immediately persists to the central cloud state (bumping version), and any open to_live web/PWA dashboard with Cloud Sync enabled automatically pulls and updates live within seconds.',
+    }
+  )
 
   const runRead = async <T>(fn: (slices: DomainSlices) => T) => {
     try {
@@ -154,7 +160,14 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
           result.commitMessage,
           backendConfig
         )
-        return formatSuccess({ savedTo, version, updatedAt, ...result })
+        return formatSuccess({
+          savedTo,
+          version,
+          updatedAt,
+          syncedToCloud: true,
+          syncNote: 'Saved to shared cloud state; connected to_live dashboards auto-sync live.',
+          ...result,
+        })
       } catch (err) {
         return formatError(err)
       }

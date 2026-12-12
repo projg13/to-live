@@ -14,6 +14,7 @@ import { createToLiveMcpServer } from './server.ts'
 import {
   applyPublicStores,
   extractPublicStores,
+  getStateSyncMeta,
   loadStateEnvelope,
   resolveBackendConfig,
   saveStateEnvelope,
@@ -227,7 +228,7 @@ export function createToLiveHttpApp(config: HttpServerConfig): express.Express {
 
   const syncLimiter = rateLimit({
     windowMs: 5 * 60 * 1000,
-    max: 300,
+    max: 600,
     standardHeaders: true,
     legacyHeaders: false,
   })
@@ -258,6 +259,17 @@ export function createToLiveHttpApp(config: HttpServerConfig): express.Express {
   }
 
   app.options('/api/state', syncCors)
+  app.options('/api/state/version', syncCors)
+
+  app.get('/api/state/version', syncCors, syncLimiter, requireSyncAuth, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    try {
+      const meta = await getStateSyncMeta(config.backendConfig)
+      res.json(meta)
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load state version' })
+    }
+  })
 
   app.get('/api/state', syncCors, syncLimiter, requireSyncAuth, async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store')
