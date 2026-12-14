@@ -1,5 +1,5 @@
 import assert from 'assert'
-import { solveDay } from '../src/engine/solver'
+import { makeInstanceKey, solveDay } from '../src/engine/solver'
 import { validateBlockDag } from '../src/types/block'
 import { getObligationWeight } from '../src/types/obligation'
 import { getSlotWeight } from '../src/types/routine'
@@ -1112,6 +1112,81 @@ export function runAllTests() {
       name: 'Test 15 (Patch 0009): Task Templates & Routine-Level Task Customizations (Duration, Min-Floor, Title, Origin + Relative Weights)',
       passed: true,
       detail: `Workout customized to "${workoutItem.title}" (45m, W=${workoutItem.weight}) at ${workoutItem.startMinutes}..${workoutItem.endMinutes}; Stretch customized to "${stretchItem.title}" (15m, W=${stretchItem.weight}) at ${stretchItem.startMinutes}..${stretchItem.endMinutes}`,
+    })
+  }
+
+  // Test 16: Convergent Anchor Pass + Current-Window Past-Due Anchor Aligns to Now After Morning Done
+  {
+    const cat = makeBaseCatalog()
+    cat.templates[0].entries[2].spikeTime = 1080 // Evening 18:00
+    cat.tasks.push({
+      id: 't-morning-stretch',
+      title: 'Morning Stretch',
+      weight: 80,
+      durationMinutes: 60,
+      knobs: { isMother: false, hasWeightCurve: false, hasExpiry: false },
+    })
+    cat.blocks[0] = {
+      id: 'b-morning',
+      name: 'Morning Block',
+      entries: [
+        { taskId: 't-brush', order: 0, isBackground: false },
+        { taskId: 't-morning-stretch', order: 1, isBackground: false },
+      ],
+    }
+    cat.routines[0].taskConfigs = [
+      {
+        taskId: 't-morning-stretch',
+        slotWeights: {
+          's-morning': [
+            { offsetMinutes: 0, value: 80 },
+            { offsetMinutes: 120, value: 0 },
+          ],
+        },
+      },
+    ]
+
+    const nowEvening = 1216 // 20:16
+    // 16A: Zero-weight Morning Stretch must NOT push Evening past Brush end (1216+15 = 1231)
+    const schedPending = solveDay(makeBaseManifold({ nowMinutes: nowEvening }), cat, makeBaseObserver())
+    const evePending = schedPending.resolvedAnchors.find((a) => a.anchorId === 'a-eve')
+    const cookPending = schedPending.items.find((i) => i.taskId === 't-cook')
+    assert(
+      evePending && evePending.actualTime === 1231,
+      `Expected Evening anchor to settle at 1231 (only after Brush 1216..1231), got ${evePending?.actualTime}`
+    )
+    assert(
+      cookPending && cookPending.startMinutes === 1231,
+      `Expected Cook Dinner to start at 1231, got ${cookPending?.startMinutes}`
+    )
+
+    // 16B: After Brush is marked Done (no morning tasks scheduled), Evening dynamically moves back to 20:16 (1216),
+    // earlier completed anchors stay at 07:00/09:00, and Cook Dinner starts at 20:16 without any manual confirmAnchor lock!
+    const brushDoneKey = `${makeInstanceKey('routine', cat.routines[0].id, 'a-wake', 't-brush')}:2026-11-03`
+    const schedAfterDone = solveDay(
+      makeBaseManifold({ nowMinutes: nowEvening, lastDoneAt: nowEvening }),
+      cat,
+      makeBaseObserver({ doneTasks: [brushDoneKey] })
+    )
+    const wakeAfter = schedAfterDone.resolvedAnchors.find((a) => a.anchorId === 'a-wake')
+    const workAfter = schedAfterDone.resolvedAnchors.find((a) => a.anchorId === 'a-work')
+    const eveAfter = schedAfterDone.resolvedAnchors.find((a) => a.anchorId === 'a-eve')
+    const cookAfter = schedAfterDone.items.find((i) => i.taskId === 't-cook')
+    assert(wakeAfter && wakeAfter.actualTime === 420, `Wake stays 420, got ${wakeAfter?.actualTime}`)
+    assert(workAfter && workAfter.actualTime === 540, `Work stays 540, got ${workAfter?.actualTime}`)
+    assert(
+      eveAfter && eveAfter.actualTime === nowEvening,
+      `Expected Evening to return cleanly to current time ${nowEvening}, got ${eveAfter?.actualTime}`
+    )
+    assert(
+      cookAfter && cookAfter.startMinutes === nowEvening,
+      `Expected Cook Dinner to start cleanly at ${nowEvening}, got ${cookAfter?.startMinutes}`
+    )
+
+    results.push({
+      name: 'Test 16: Convergent Anchor Pass + Dynamic Current-Window Anchor Recovery',
+      passed: true,
+      detail: `Zero-weight morning task ignored (${evePending.actualTime}); after morning done Evening aligned dynamically from ${evePending.actualTime} -> ${eveAfter.actualTime}`,
     })
   }
 

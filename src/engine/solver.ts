@@ -100,30 +100,39 @@ export function solveDay<S = undefined>(
     : templates[0]
 
   // Build initial anchor baselines (template ideal -> adjusted by manual confirmations)
-  const resolvedAnchors: { anchorId: string; anchorName: string; idealTime: number; actualTime: number }[] = []
+  const confirmedAnchorIds = new Set(dayConfirmations.map((c) => c.anchorId))
+  const anchorBaselines: { anchorId: string; anchorName: string; idealTime: number; baselineTime: number }[] = []
   if (dayTemplate) {
     const sorted = [...dayTemplate.entries].sort((a, b) => a.spikeTime - b.spikeTime)
     for (const entry of sorted) {
       const anchor = catalog.anchors.find((a) => a.id === entry.anchorId)
       const conf = dayConfirmations.find((c) => c.anchorId === entry.anchorId)
-      resolvedAnchors.push({
+      anchorBaselines.push({
         anchorId: entry.anchorId,
         anchorName: anchor?.name ?? '?',
         idealTime: entry.spikeTime,
-        actualTime: Math.max(entry.spikeTime, conf?.actualTime ?? entry.spikeTime),
+        baselineTime: Math.max(entry.spikeTime, conf?.actualTime ?? entry.spikeTime),
       })
     }
   }
 
-  const completedTaskScopeKeys = new Set<string>()
+  let currentWindowAnchorIdx = -1
+  if (dayIndex === 0 && nowMinutes >= 0) {
+    for (let i = 0; i < anchorBaselines.length; i++) {
+      if (anchorBaselines[i].baselineTime <= nowMinutes) {
+        currentWindowAnchorIdx = i
+      }
+    }
+  }
+
   const dayAdhocs = adhocTasks.filter((a) => a.day === dayIndex)
-  const candidates: CandidateTask[] = []
+  const fixedCandidates: CandidateTask[] = []
 
   // 1. Ad-hoc tasks
   for (const adhoc of dayAdhocs) {
     const iKey = makeInstanceKey('adhoc', adhoc.id, '', adhoc.id)
     const start = dayIndex === 0 ? Math.max(adhoc.startTime, nowMinutes) : adhoc.startTime
-    candidates.push({
+    fixedCandidates.push({
       instanceKey: iKey,
       taskId: adhoc.id,
       baseTitle: adhoc.title,
@@ -151,7 +160,7 @@ export function solveDay<S = undefined>(
       if (!task || skippedTaskIds.includes(tid)) continue
       const iKey = makeInstanceKey('event', event.id, '', task.id)
       const baseDur = task.durationMinutes || 30
-      candidates.push({
+      fixedCandidates.push({
         instanceKey: iKey,
         taskId: task.id,
         baseTitle: task.title,
@@ -175,6 +184,20 @@ export function solveDay<S = undefined>(
   }
 
   const allowRoutines = !suspendRegular || eventWeightOffset > 0
+
+  const runSolvePass = (pass1PlacedEnds?: Map<string, number>) => {
+    const resolvedAnchors = anchorBaselines.map((a) => ({
+      anchorId: a.anchorId,
+      anchorName: a.anchorName,
+      idealTime: a.idealTime,
+      baselineTime: a.baselineTime,
+      actualTime: a.baselineTime,
+    }))
+    const anchorPrePassTime = new Map<string, number>(
+      resolvedAnchors.map((a) => [a.anchorId, a.baselineTime])
+    )
+    const completedTaskScopeKeys = new Set<string>()
+    const candidates: CandidateTask[] = fixedCandidates.map((c) => ({ ...c }))
 
   // 3. Routine tasks (Slot Bearers between startAnchor and endAnchor)
   if (allowRoutines && dayPlan) {
@@ -220,6 +243,12 @@ export function solveDay<S = undefined>(
         const matchedAnchor = resolvedAnchors.find((a) => a.anchorId === bc.anchorId)
         const fallbackAnchorTime = resolvedAnchors.length > 0 ? resolvedAnchors[0].actualTime : 360
         const anchorTime = matchedAnchor?.actualTime ?? fallbackAnchorTime
+        if (matchedAnchor) {
+          anchorPrePassTime.set(
+            matchedAnchor.anchorId,
+            Math.max(anchorPrePassTime.get(matchedAnchor.anchorId) ?? matchedAnchor.baselineTime, anchorTime)
+          )
+        }
         const anchorIdealTime = matchedAnchor?.idealTime ?? anchorTime
         const templateEntry = dayTemplate?.entries.find((e) => e.anchorId === bc.anchorId)
         const slotId = templateEntry?.slotId
@@ -428,6 +457,12 @@ export function solveDay<S = undefined>(
           const freshAnchor = resolvedAnchors.find((a) => a.anchorId === rc.anchorId)
           const freshTime = freshAnchor?.actualTime ?? rc.anchorTime
           cursor = Math.max(cursor, freshTime)
+          if (freshAnchor) {
+            anchorPrePassTime.set(
+              freshAnchor.anchorId,
+              Math.max(anchorPrePassTime.get(freshAnchor.anchorId) ?? freshAnchor.baselineTime, freshTime)
+            )
+          }
         }
 
         const taskConfig = routine.taskConfigs?.find((tc) => tc.taskId === rc.task.id)
@@ -520,8 +555,19 @@ export function solveDay<S = undefined>(
 
         candidates.push(candObj)
 
-        if (!rc.entry.isBackground && !routine.sequencerId && rc.initialWeight > 0 && variantAtIdeal) {
-          cursor = idealStart + variantAtIdeal.durationMinutes
+        const weightAtIdeal = model.value(candObj, idealStart, activeInitialState)
+        const prePassEnd = pass1PlacedEnds
+          ? pass1PlacedEnds.get(routineIKey)
+          : !rc.entry.isBackground &&
+            !routine.sequencerId &&
+            rc.initialWeight > 0 &&
+            weightAtIdeal > 0 &&
+            variantAtIdeal
+          ? idealStart + variantAtIdeal.durationMinutes
+          : undefined
+
+        if (prePassEnd !== undefined && !rc.entry.isBackground && !routine.sequencerId) {
+          cursor = Math.max(cursor, prePassEnd)
           const thisAnchorIdx = resolvedAnchors.findIndex((a) => a.anchorId === rc.anchorId)
           if (thisAnchorIdx >= 0) {
             for (let ai = thisAnchorIdx + 1; ai < resolvedAnchors.length; ai++) {
@@ -761,7 +807,7 @@ export function solveDay<S = undefined>(
       isBackground: false,
       isAnchor: true,
       requiresInstanceKeys: requiresKeys,
-      earliestStart: Math.max(ra.idealTime, ra.actualTime),
+      earliestStart: ra.baselineTime,
       idealTime: ra.idealTime,
       baseWeight: 1,
       weightOffset: 0,
@@ -795,25 +841,67 @@ export function solveDay<S = undefined>(
     activeInitialState
   )
 
-  for (const ra of resolvedAnchors) {
-    const anchorKey = makeInstanceKey('anchor', ra.anchorId, ra.anchorId, ra.anchorId)
-    const dagTime = resolvedAnchorTimes.get(anchorKey)
-    if (dagTime !== undefined) {
-      ra.actualTime = Math.max(ra.idealTime, dagTime)
+    for (const ra of resolvedAnchors) {
+      const anchorKey = makeInstanceKey('anchor', ra.anchorId, ra.anchorId, ra.anchorId)
+      const dagTime = resolvedAnchorTimes.get(anchorKey)
+      ra.actualTime = dagTime !== undefined ? Math.max(ra.baselineTime, dagTime) : ra.baselineTime
+    }
+
+    return {
+      resolvedAnchors,
+      anchorPrePassTime,
+      placed,
+      overflow,
+      diagnostics,
+      finalState,
     }
   }
+
+  let passResult = runSolvePass()
+  const needsConvergencePass = passResult.resolvedAnchors.some((ra) => {
+    const usedTime = passResult.anchorPrePassTime.get(ra.anchorId) ?? ra.baselineTime
+    return ra.actualTime !== usedTime
+  })
+  if (needsConvergencePass) {
+    const pass1PlacedEnds = new Map<string, number>()
+    for (const item of passResult.placed) {
+      if (!item.isBackground) {
+        pass1PlacedEnds.set(item.instanceKey, item.endMinutes)
+      }
+    }
+    passResult = runSolvePass(pass1PlacedEnds)
+  }
+
+  // Keep the active window's unconfirmed anchor aligned with `nowMinutes` when no earlier tasks push it later
+  const finalAnchors = passResult.resolvedAnchors.map((ra, idx) => {
+    let actualTime = ra.actualTime
+    if (
+      dayIndex === 0 &&
+      idx === currentWindowAnchorIdx &&
+      !confirmedAnchorIds.has(ra.anchorId) &&
+      nowMinutes > actualTime
+    ) {
+      actualTime = nowMinutes
+    }
+    return {
+      anchorId: ra.anchorId,
+      anchorName: ra.anchorName,
+      idealTime: ra.idealTime,
+      actualTime,
+    }
+  })
 
   return {
     date: dateStr,
     dayPlanId,
     dayPlanName,
     confirmedAnchors: dayConfirmations,
-    resolvedAnchors,
-    items: placed,
-    overflowItems: overflow,
+    resolvedAnchors: finalAnchors,
+    items: passResult.placed,
+    overflowItems: passResult.overflow,
     adhocTasks: dayAdhocs,
-    diagnostics,
-    finalState,
+    diagnostics: passResult.diagnostics,
+    finalState: passResult.finalState,
   }
 }
 

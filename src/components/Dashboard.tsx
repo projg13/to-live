@@ -281,8 +281,10 @@ function Dashboard() {
           <div className="flex flex-col gap-2 w-full max-w-xs">
             <button
               onClick={() => {
+                const liveNow = getCurrentMinutes()
                 setDebugTimeOverride(null) // Reset to live clock
-                scheduler.recalibrateFrom(virtualTime, selectedDay)
+                setCurrentTime(liveNow)
+                scheduler.recalibrateFrom(liveNow, selectedDay)
               }}
               className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold bg-cyan-500 hover:bg-cyan-600 text-slate-950 shadow-md shadow-cyan-950/30 transition-all active:scale-95 cursor-pointer w-full"
             >
@@ -612,8 +614,17 @@ function Dashboard() {
                         <div>
                           <strong className="text-slate-200 font-semibold">{anchor.name}</strong>
                           {conf && (
-                            <span className="text-[10px] text-indigo-455 font-bold ml-2 uppercase tracking-wider bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-900/20">
+                            <span className="inline-flex items-center gap-1 text-[10px] text-indigo-455 font-bold ml-2 uppercase tracking-wider bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-900/20">
                               Confirmed
+                              <button
+                                type="button"
+                                onClick={() => scheduler.unconfirmAnchor(anchor.id, selectedDay)}
+                                className="text-slate-400 hover:text-rose-400 cursor-pointer ml-0.5"
+                                title="Clear manual anchor lock"
+                                aria-label={`Reset ${anchor.name} confirmation`}
+                              >
+                                ✕
+                              </button>
                             </span>
                           )}
                         </div>
@@ -625,7 +636,7 @@ function Dashboard() {
                           defaultValue={toTimeStr(displayTime)}
                           key={`anchor-input-${displayTime}`}
                           onBlur={(e) => {
-                            if (e.target.value) {
+                            if (e.target.value && e.target.value !== toTimeStr(displayTime)) {
                               const [h, m] = e.target.value.split(':').map(Number)
                               scheduler.confirmAnchor({
                                 anchorId: anchor.id,
@@ -918,6 +929,7 @@ function Dashboard() {
                           onClick={() => {
                             scheduler.markDone(item.instanceKey)
                             setDebugTimeOverride(null) // Return to live clock
+                            setCurrentTime(getCurrentMinutes())
                             setShowDoneAt(null)
                             setDoneAtTime('')
                           }}

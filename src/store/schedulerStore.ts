@@ -37,6 +37,7 @@ interface SchedulerStore {
   // Actions
   resolve: (context: ResolveContext, model?: ValueModel<any>) => void
   confirmAnchor: (conf: AnchorConfirmation) => void
+  unconfirmAnchor: (anchorId: string, day: number) => void
   addAdhocTask: (task: AdhocTask) => void
   updateAdhocTask: (id: string, updates: Partial<AdhocTask>) => void
   removeAdhocTask: (id: string) => void
@@ -238,6 +239,15 @@ export const useSchedulerStore = create<SchedulerStore>()(
             ),
             conf,
           ],
+          resolveVersion: state.resolveVersion + 1,
+        })),
+
+      unconfirmAnchor: (anchorId, day) =>
+        set((state) => ({
+          confirmedAnchors: state.confirmedAnchors.filter(
+            (c) => !(c.anchorId === anchorId && c.day === day)
+          ),
+          resolveVersion: state.resolveVersion + 1,
         })),
 
       addAdhocTask: (task) =>
