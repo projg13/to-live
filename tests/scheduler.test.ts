@@ -1183,10 +1183,52 @@ export function runAllTests() {
       `Expected Cook Dinner to start cleanly at ${nowEvening}, got ${cookAfter?.startMinutes}`
     )
 
+    // 16C: Intra-slot dropped DAG child (`dropIfParentMissed`) must NOT push the next task after anchor!
+    // Suppose Evening has Expired Parent Cook (60m, expires 20:00) -> Dinner (15m, dropIfParentMissed: true, w=100)
+    // followed by Wash (5m, w=90) at now=21:14 (1274). Wash must start at 21:14 (NOT 21:29!).
+    cat.tasks.push({
+      id: 't-eve-wash',
+      title: 'Evening Wash',
+      weight: 90,
+      durationMinutes: 5,
+      knobs: { isMother: false, hasWeightCurve: false, hasExpiry: false },
+    })
+    cat.blocks[1] = {
+      id: 'b-evening',
+      name: 'Evening Block',
+      entries: [
+        { taskId: 't-cook', order: 0, isBackground: false },
+        { taskId: 't-tea', order: 1, isBackground: false, requires: ['t-cook'], dropIfParentMissed: true },
+        { taskId: 't-eve-wash', order: 2, isBackground: false },
+      ],
+    }
+    cat.routines[0].taskConfigs = [
+      ...(cat.routines[0].taskConfigs ?? []),
+      { taskId: 't-cook', idealTime: 1080, expiresAfterMinutes: 120 }, // expires 20:00 (before 21:14)
+      { taskId: 't-tea', idealTime: 1080, expiresAfterMinutes: 300, relativeWeight: 40 }, // alive until 23:00, higher W than Wash
+      { taskId: 't-eve-wash', idealTime: 1080, relativeWeight: 0 },
+    ]
+    const nowLate = 1274 // 21:14
+    const schedNoGap = solveDay(
+      makeBaseManifold({ nowMinutes: nowLate, lastDoneAt: nowLate }),
+      cat,
+      makeBaseObserver({ doneTasks: [brushDoneKey] })
+    )
+    const eveLate = schedNoGap.resolvedAnchors.find((a) => a.anchorId === 'a-eve')
+    const washLate = schedNoGap.items.find((i) => i.taskId === 't-eve-wash')
+    assert(
+      eveLate && eveLate.actualTime === nowLate,
+      `Expected Work End at ${nowLate}, got ${eveLate?.actualTime}`
+    )
+    assert(
+      washLate && washLate.startMinutes === nowLate,
+      `Expected Evening Wash to start right at ${nowLate} with 0m gap after dropped Dinner, got ${washLate?.startMinutes}`
+    )
+
     results.push({
-      name: 'Test 16: Convergent Anchor Pass + Dynamic Current-Window Anchor Recovery',
+      name: 'Test 16: Convergent Anchor Pass + Dynamic Current-Window Anchor Recovery + Zero Intra-Slot Gap',
       passed: true,
-      detail: `Zero-weight morning task ignored (${evePending.actualTime}); after morning done Evening aligned dynamically from ${evePending.actualTime} -> ${eveAfter.actualTime}`,
+      detail: `Zero-weight morning task ignored (${evePending.actualTime}); after morning done Evening aligned ${evePending.actualTime} -> ${eveAfter.actualTime}; dropped DAG child left 0m gap (${washLate.startMinutes})`,
     })
   }
 

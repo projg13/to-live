@@ -185,7 +185,7 @@ export function solveDay<S = undefined>(
 
   const allowRoutines = !suspendRegular || eventWeightOffset > 0
 
-  const runSolvePass = (pass1PlacedEnds?: Map<string, number>) => {
+  const runSolvePass = (pass1PlacedDurs?: Map<string, number>) => {
     const resolvedAnchors = anchorBaselines.map((a) => ({
       anchorId: a.anchorId,
       anchorName: a.anchorName,
@@ -196,6 +196,7 @@ export function solveDay<S = undefined>(
     const anchorPrePassTime = new Map<string, number>(
       resolvedAnchors.map((a) => [a.anchorId, a.baselineTime])
     )
+    const prePassCursorDurations = new Map<string, number>()
     const completedTaskScopeKeys = new Set<string>()
     const candidates: CandidateTask[] = fixedCandidates.map((c) => ({ ...c }))
 
@@ -556,17 +557,25 @@ export function solveDay<S = undefined>(
         candidates.push(candObj)
 
         const weightAtIdeal = model.value(candObj, idealStart, activeInitialState)
-        const prePassEnd = pass1PlacedEnds
-          ? pass1PlacedEnds.get(routineIKey)
-          : !rc.entry.isBackground &&
-            !routine.sequencerId &&
-            rc.initialWeight > 0 &&
-            weightAtIdeal > 0 &&
-            variantAtIdeal
-          ? idealStart + variantAtIdeal.durationMinutes
-          : undefined
+        let prePassEnd: number | undefined
+        if (pass1PlacedDurs) {
+          const placedDur = pass1PlacedDurs.get(routineIKey)
+          if (placedDur !== undefined && !rc.entry.isBackground && !routine.sequencerId) {
+            const dur = variantAtIdeal ? Math.min(variantAtIdeal.durationMinutes, placedDur) : placedDur
+            prePassEnd = idealStart + dur
+          }
+        } else if (
+          !rc.entry.isBackground &&
+          !routine.sequencerId &&
+          rc.initialWeight > 0 &&
+          weightAtIdeal > 0 &&
+          variantAtIdeal
+        ) {
+          prePassEnd = idealStart + variantAtIdeal.durationMinutes
+        }
 
         if (prePassEnd !== undefined && !rc.entry.isBackground && !routine.sequencerId) {
+          prePassCursorDurations.set(routineIKey, Math.max(0, prePassEnd - idealStart))
           cursor = Math.max(cursor, prePassEnd)
           const thisAnchorIdx = resolvedAnchors.findIndex((a) => a.anchorId === rc.anchorId)
           if (thisAnchorIdx >= 0) {
@@ -850,6 +859,7 @@ export function solveDay<S = undefined>(
     return {
       resolvedAnchors,
       anchorPrePassTime,
+      prePassCursorDurations,
       placed,
       overflow,
       diagnostics,
@@ -858,18 +868,24 @@ export function solveDay<S = undefined>(
   }
 
   let passResult = runSolvePass()
-  const needsConvergencePass = passResult.resolvedAnchors.some((ra) => {
+  const pass1PlacedDurs = new Map<string, number>()
+  for (const item of passResult.placed) {
+    if (!item.isBackground) {
+      pass1PlacedDurs.set(item.instanceKey, Math.max(0, item.endMinutes - item.startMinutes))
+    }
+  }
+  const hasAnchorMismatch = passResult.resolvedAnchors.some((ra) => {
     const usedTime = passResult.anchorPrePassTime.get(ra.anchorId) ?? ra.baselineTime
     return ra.actualTime !== usedTime
   })
-  if (needsConvergencePass) {
-    const pass1PlacedEnds = new Map<string, number>()
-    for (const item of passResult.placed) {
-      if (!item.isBackground) {
-        pass1PlacedEnds.set(item.instanceKey, item.endMinutes)
-      }
+  const hasIntraSlotOvershoot = [...passResult.prePassCursorDurations.entries()].some(
+    ([iKey, prePassDur]) => {
+      const actualDur = pass1PlacedDurs.get(iKey)
+      return actualDur === undefined || actualDur < prePassDur
     }
-    passResult = runSolvePass(pass1PlacedEnds)
+  )
+  if (hasAnchorMismatch || hasIntraSlotOvershoot) {
+    passResult = runSolvePass(pass1PlacedDurs)
   }
 
   // Keep the active window's unconfirmed anchor aligned with `nowMinutes` when no earlier tasks push it later
