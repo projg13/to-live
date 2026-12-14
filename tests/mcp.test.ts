@@ -446,7 +446,8 @@ test('scheduleOps solves daily schedule and mutates execution state cleanly', as
       dayOffset: 0,
       timezone: 'UTC',
     })
-    assert.ok(doneRes.markedDone.completionKey.includes(':2026-12-12'))
+    const todayUtc = new Date().toISOString().slice(0, 10)
+    assert.ok(doneRes.markedDone.completionKey.includes(`:${todayUtc}`))
     unmarkTaskDone(slices, { instanceKey: doneRes.markedDone.instanceKey })
     assert.equal(slices.scheduler.state.doneTasks.length, 0)
 

@@ -1,4 +1,9 @@
-import type { DaySchedule, ScheduledItem, ScheduleDiagnostic } from '../types/scheduler.ts'
+import type {
+  AnchorConfirmation,
+  DaySchedule,
+  ScheduledItem,
+  ScheduleDiagnostic,
+} from '../types/scheduler.ts'
 import type { Task } from '../types/task.ts'
 import { type Block, validateBlockDag } from '../types/block.ts'
 import { getActiveBracket, resolveObligationDeadline } from '../types/obligation.ts'
@@ -100,30 +105,29 @@ export function solveDay<S = undefined>(
     : templates[0]
 
   // Build initial anchor baselines (template ideal -> adjusted by manual confirmations)
-  const resolvedAnchors: { anchorId: string; anchorName: string; idealTime: number; actualTime: number }[] = []
+  const anchorBaselines: { anchorId: string; anchorName: string; idealTime: number; baselineTime: number }[] = []
   if (dayTemplate) {
     const sorted = [...dayTemplate.entries].sort((a, b) => a.spikeTime - b.spikeTime)
     for (const entry of sorted) {
       const anchor = catalog.anchors.find((a) => a.id === entry.anchorId)
       const conf = dayConfirmations.find((c) => c.anchorId === entry.anchorId)
-      resolvedAnchors.push({
+      anchorBaselines.push({
         anchorId: entry.anchorId,
         anchorName: anchor?.name ?? '?',
         idealTime: entry.spikeTime,
-        actualTime: Math.max(entry.spikeTime, conf?.actualTime ?? entry.spikeTime),
+        baselineTime: Math.max(entry.spikeTime, conf?.actualTime ?? entry.spikeTime),
       })
     }
   }
 
-  const completedTaskScopeKeys = new Set<string>()
   const dayAdhocs = adhocTasks.filter((a) => a.day === dayIndex)
-  const candidates: CandidateTask[] = []
+  const fixedCandidates: CandidateTask[] = []
 
   // 1. Ad-hoc tasks
   for (const adhoc of dayAdhocs) {
     const iKey = makeInstanceKey('adhoc', adhoc.id, '', adhoc.id)
     const start = dayIndex === 0 ? Math.max(adhoc.startTime, nowMinutes) : adhoc.startTime
-    candidates.push({
+    fixedCandidates.push({
       instanceKey: iKey,
       taskId: adhoc.id,
       baseTitle: adhoc.title,
@@ -151,7 +155,7 @@ export function solveDay<S = undefined>(
       if (!task || skippedTaskIds.includes(tid)) continue
       const iKey = makeInstanceKey('event', event.id, '', task.id)
       const baseDur = task.durationMinutes || 30
-      candidates.push({
+      fixedCandidates.push({
         instanceKey: iKey,
         taskId: task.id,
         baseTitle: task.title,
@@ -175,6 +179,20 @@ export function solveDay<S = undefined>(
   }
 
   const allowRoutines = !suspendRegular || eventWeightOffset > 0
+
+  const runSolvePass = (pass1PlacedEnds?: Map<string, number>) => {
+    const resolvedAnchors = anchorBaselines.map((a) => ({
+      anchorId: a.anchorId,
+      anchorName: a.anchorName,
+      idealTime: a.idealTime,
+      baselineTime: a.baselineTime,
+      actualTime: a.baselineTime,
+    }))
+    const anchorPrePassTime = new Map<string, number>(
+      resolvedAnchors.map((a) => [a.anchorId, a.baselineTime])
+    )
+    const completedTaskScopeKeys = new Set<string>()
+    const candidates: CandidateTask[] = fixedCandidates.map((c) => ({ ...c }))
 
   // 3. Routine tasks (Slot Bearers between startAnchor and endAnchor)
   if (allowRoutines && dayPlan) {
@@ -220,6 +238,12 @@ export function solveDay<S = undefined>(
         const matchedAnchor = resolvedAnchors.find((a) => a.anchorId === bc.anchorId)
         const fallbackAnchorTime = resolvedAnchors.length > 0 ? resolvedAnchors[0].actualTime : 360
         const anchorTime = matchedAnchor?.actualTime ?? fallbackAnchorTime
+        if (matchedAnchor) {
+          anchorPrePassTime.set(
+            matchedAnchor.anchorId,
+            Math.max(anchorPrePassTime.get(matchedAnchor.anchorId) ?? matchedAnchor.baselineTime, anchorTime)
+          )
+        }
         const anchorIdealTime = matchedAnchor?.idealTime ?? anchorTime
         const templateEntry = dayTemplate?.entries.find((e) => e.anchorId === bc.anchorId)
         const slotId = templateEntry?.slotId
@@ -428,6 +452,12 @@ export function solveDay<S = undefined>(
           const freshAnchor = resolvedAnchors.find((a) => a.anchorId === rc.anchorId)
           const freshTime = freshAnchor?.actualTime ?? rc.anchorTime
           cursor = Math.max(cursor, freshTime)
+          if (freshAnchor) {
+            anchorPrePassTime.set(
+              freshAnchor.anchorId,
+              Math.max(anchorPrePassTime.get(freshAnchor.anchorId) ?? freshAnchor.baselineTime, freshTime)
+            )
+          }
         }
 
         const taskConfig = routine.taskConfigs?.find((tc) => tc.taskId === rc.task.id)
@@ -520,8 +550,19 @@ export function solveDay<S = undefined>(
 
         candidates.push(candObj)
 
-        if (!rc.entry.isBackground && !routine.sequencerId && rc.initialWeight > 0 && variantAtIdeal) {
-          cursor = idealStart + variantAtIdeal.durationMinutes
+        const weightAtIdeal = model.value(candObj, idealStart, activeInitialState)
+        const prePassEnd = pass1PlacedEnds
+          ? pass1PlacedEnds.get(routineIKey)
+          : !rc.entry.isBackground &&
+            !routine.sequencerId &&
+            rc.initialWeight > 0 &&
+            weightAtIdeal > 0 &&
+            variantAtIdeal
+          ? idealStart + variantAtIdeal.durationMinutes
+          : undefined
+
+        if (prePassEnd !== undefined && !rc.entry.isBackground && !routine.sequencerId) {
+          cursor = Math.max(cursor, prePassEnd)
           const thisAnchorIdx = resolvedAnchors.findIndex((a) => a.anchorId === rc.anchorId)
           if (thisAnchorIdx >= 0) {
             for (let ai = thisAnchorIdx + 1; ai < resolvedAnchors.length; ai++) {
@@ -761,7 +802,7 @@ export function solveDay<S = undefined>(
       isBackground: false,
       isAnchor: true,
       requiresInstanceKeys: requiresKeys,
-      earliestStart: Math.max(ra.idealTime, ra.actualTime),
+      earliestStart: ra.baselineTime,
       idealTime: ra.idealTime,
       baseWeight: 1,
       weightOffset: 0,
@@ -795,12 +836,39 @@ export function solveDay<S = undefined>(
     activeInitialState
   )
 
-  for (const ra of resolvedAnchors) {
-    const anchorKey = makeInstanceKey('anchor', ra.anchorId, ra.anchorId, ra.anchorId)
-    const dagTime = resolvedAnchorTimes.get(anchorKey)
-    if (dagTime !== undefined) {
-      ra.actualTime = Math.max(ra.idealTime, dagTime)
+    for (const ra of resolvedAnchors) {
+      const anchorKey = makeInstanceKey('anchor', ra.anchorId, ra.anchorId, ra.anchorId)
+      const dagTime = resolvedAnchorTimes.get(anchorKey)
+      if (dagTime !== undefined) {
+        ra.actualTime = Math.max(ra.baselineTime, dagTime)
+      } else {
+        ra.actualTime = ra.baselineTime
+      }
     }
+
+    return {
+      resolvedAnchors,
+      anchorPrePassTime,
+      placed,
+      overflow,
+      diagnostics,
+      finalState,
+    }
+  }
+
+  let passResult = runSolvePass()
+  const needsConvergencePass = passResult.resolvedAnchors.some((ra) => {
+    const usedTime = passResult.anchorPrePassTime.get(ra.anchorId) ?? ra.baselineTime
+    return ra.actualTime !== usedTime
+  })
+  if (needsConvergencePass) {
+    const pass1PlacedEnds = new Map<string, number>()
+    for (const item of passResult.placed) {
+      if (!item.isBackground) {
+        pass1PlacedEnds.set(item.instanceKey, item.endMinutes)
+      }
+    }
+    passResult = runSolvePass(pass1PlacedEnds)
   }
 
   return {
@@ -808,13 +876,77 @@ export function solveDay<S = undefined>(
     dayPlanId,
     dayPlanName,
     confirmedAnchors: dayConfirmations,
-    resolvedAnchors,
-    items: placed,
-    overflowItems: overflow,
+    resolvedAnchors: passResult.resolvedAnchors.map(({ anchorId, anchorName, idealTime, actualTime }) => ({
+      anchorId,
+      anchorName,
+      idealTime,
+      actualTime,
+    })),
+    items: passResult.placed,
+    overflowItems: passResult.overflow,
     adhocTasks: dayAdhocs,
-    diagnostics,
-    finalState,
+    diagnostics: passResult.diagnostics,
+    finalState: passResult.finalState,
   }
+}
+
+/**
+ * Computes clean live AnchorConfirmations for the target day by clearing stale pins,
+ * solving against current remaining tasks, and pulling the currently active past-due anchor
+ * (if any) forward to `nowMinutes` without mutating already-finished earlier anchors.
+ */
+export function computeLiveAnchorConfirmations<S = undefined>(
+  manifold: DayManifold,
+  catalog: DomainCatalog,
+  observer: ObserverState,
+  model: ValueModel<S> = defaultValueModel as unknown as ValueModel<S>
+): AnchorConfirmation[] {
+  const { dayIndex, nowMinutes } = manifold
+  const otherDaysConfs = observer.confirmedAnchors.filter((c) => c.day !== dayIndex)
+  if (dayIndex !== 0) {
+    return otherDaysConfs
+  }
+
+  const freshSchedule = solveDay(
+    manifold,
+    catalog,
+    { ...observer, confirmedAnchors: otherDaysConfs },
+    model
+  )
+
+  const anchors = [...freshSchedule.resolvedAnchors].sort((a, b) => a.idealTime - b.idealTime)
+  if (anchors.length === 0) return otherDaysConfs
+
+  const routineAnchorIds = new Set(
+    freshSchedule.items
+      .filter((i) => i.source === 'routine' && Boolean(i.resetAnchorId))
+      .map((i) => i.resetAnchorId!)
+  )
+
+  let targetAnchor = anchors.find(
+    (a) => routineAnchorIds.has(a.anchorId) && a.actualTime < nowMinutes
+  )
+
+  if (!targetAnchor) {
+    for (const a of anchors) {
+      if (a.idealTime <= nowMinutes && a.actualTime < nowMinutes) {
+        targetAnchor = a
+      }
+    }
+  }
+
+  if (!targetAnchor) {
+    return otherDaysConfs
+  }
+
+  return [
+    ...otherDaysConfs,
+    {
+      anchorId: targetAnchor.anchorId,
+      actualTime: nowMinutes,
+      day: dayIndex,
+    },
+  ]
 }
 
 export function placeCandidates<S = undefined>(
