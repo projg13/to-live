@@ -13,13 +13,7 @@ import { useRecoveryStore } from './recoveryStore'
 import { useObligationStore } from './obligationStore'
 import { useTaskStore } from './taskStore'
 import { useBlockStore } from './blockStore'
-import {
-  computeLiveAnchorConfirmations,
-  getDateStr,
-  getDayOfWeek,
-  makeInstanceKey,
-  solveDay,
-} from '../engine/solver'
+import { getDateStr, getDayOfWeek, makeInstanceKey, solveDay } from '../engine/solver'
 import { defaultValueModel, type ValueModel } from '../engine/valueModel'
 import { createCookingSequencer, createSequencerValueModel } from '../engine/sequencer'
 
@@ -42,10 +36,7 @@ interface SchedulerStore {
 
   // Actions
   resolve: (context: ResolveContext, model?: ValueModel<any>) => void
-  resolveAnchors: (context: ResolveContext, atMinutes: number, day: number, model?: ValueModel<any>) => void
-  resolveTasks: (day: number, atMinutes: number) => void
   confirmAnchor: (conf: AnchorConfirmation) => void
-  unconfirmAnchor: (anchorId: string, day: number) => void
   addAdhocTask: (task: AdhocTask) => void
   updateAdhocTask: (id: string, updates: Partial<AdhocTask>) => void
   removeAdhocTask: (id: string) => void
@@ -116,63 +107,6 @@ function computeOverflowCutoff(dayIndex: number, context: ResolveContext): numbe
   return overflowCutoff
 }
 
-function prepareSolverInputs(
-  state: SchedulerStore,
-  context: ResolveContext,
-  model?: ValueModel<any>
-) {
-  const effectiveBaseDate = context.baseDate ?? state.debugDateOverride ?? undefined
-  const effectiveContext: ResolveContext = {
-    ...context,
-    baseDate: effectiveBaseDate,
-  }
-
-  let activeModel: ValueModel<any> = model ?? defaultValueModel
-  if (!model && effectiveContext.routines.some((r) => r.sequencerId === 'cooking-sequencer')) {
-    const cookSeq = createCookingSequencer({
-      buyGroceriesTaskId: 't-groceries',
-      foodPrepTaskId: 't-prep',
-      cookMealTaskId: 't-cook-meal',
-      quickBitesTaskId: 't-quick-bites',
-      prepExpiryMinutes: 3 * 1440,
-      groceryUsesPerRun: 2,
-      mealsPerPrep: 2,
-    })
-    activeModel = createSequencerValueModel({ 'cooking-sequencer': cookSeq })
-  }
-  const today = getDateStr(0, effectiveBaseDate)
-  const currentMonth = today.slice(0, 7) // YYYY-MM
-
-  const yesterday = getDateStr(-1, effectiveBaseDate)
-  const triggeredRecoveryIds = new Set(
-    effectiveContext.recoveryPlans.filter((p) => p.triggered).map((p) => p.id)
-  )
-  const freshDoneTasks = state.doneTasks.filter((key) => {
-    const colonIdx = key.lastIndexOf(':')
-    if (colonIdx === -1) return false
-    const suffix = key.slice(colonIdx + 1)
-    if (key.startsWith('recovery:')) {
-      const parts = key.split(':')
-      const planId = parts[1]
-      if (triggeredRecoveryIds.has(planId)) return true
-    }
-    if (key.startsWith('obligation:')) return false
-    return suffix === today || suffix === yesterday || suffix === currentMonth
-  })
-
-  // Purge stale obligation done keys from obligation store
-  useObligationStore.getState().purgeStaleDone(today)
-  const obligationDoneTasks = effectiveContext.obligationDoneTasks ?? useObligationStore.getState().doneTasks
-
-  return {
-    effectiveBaseDate,
-    effectiveContext,
-    activeModel,
-    freshDoneTasks,
-    obligationDoneTasks,
-  }
-}
-
 export const useSchedulerStore = create<SchedulerStore>()(
   persist(
     (set, get) => ({
@@ -194,13 +128,46 @@ export const useSchedulerStore = create<SchedulerStore>()(
 
       resolve: (context, model) => {
         const state = get()
-        const {
-          effectiveBaseDate,
-          effectiveContext,
-          activeModel,
-          freshDoneTasks,
-          obligationDoneTasks,
-        } = prepareSolverInputs(state, context, model)
+        const effectiveBaseDate = context.baseDate ?? state.debugDateOverride ?? undefined
+        const effectiveContext: ResolveContext = {
+          ...context,
+          baseDate: effectiveBaseDate,
+        }
+
+        let activeModel: ValueModel<any> = model ?? defaultValueModel
+        if (!model && effectiveContext.routines.some((r) => r.sequencerId === 'cooking-sequencer')) {
+          const cookSeq = createCookingSequencer({
+            buyGroceriesTaskId: 't-groceries',
+            foodPrepTaskId: 't-prep',
+            cookMealTaskId: 't-cook-meal',
+            quickBitesTaskId: 't-quick-bites',
+            prepExpiryMinutes: 3 * 1440,
+            groceryUsesPerRun: 2,
+            mealsPerPrep: 2,
+          })
+          activeModel = createSequencerValueModel({ 'cooking-sequencer': cookSeq })
+        }
+        const today = getDateStr(0, effectiveBaseDate)
+        const currentMonth = today.slice(0, 7) // YYYY-MM
+
+        const yesterday = getDateStr(-1, effectiveBaseDate)
+        const triggeredRecoveryIds = new Set(effectiveContext.recoveryPlans.filter((p) => p.triggered).map((p) => p.id))
+        const freshDoneTasks = state.doneTasks.filter((key) => {
+          const colonIdx = key.lastIndexOf(':')
+          if (colonIdx === -1) return false
+          const suffix = key.slice(colonIdx + 1)
+          if (key.startsWith('recovery:')) {
+            const parts = key.split(':')
+            const planId = parts[1]
+            if (triggeredRecoveryIds.has(planId)) return true
+          }
+          if (key.startsWith('obligation:')) return false
+          return suffix === today || suffix === yesterday || suffix === currentMonth
+        })
+
+        // Purge stale obligation done keys from obligation store
+        useObligationStore.getState().purgeStaleDone(today)
+        const obligationDoneTasks = effectiveContext.obligationDoneTasks ?? useObligationStore.getState().doneTasks
 
         const now = new Date()
         const resolvedNowMinutes =
@@ -263,61 +230,6 @@ export const useSchedulerStore = create<SchedulerStore>()(
         })
       },
 
-      resolveAnchors: (context, atMinutes, day, model) => {
-        const state = get()
-        const {
-          effectiveBaseDate,
-          effectiveContext,
-          activeModel,
-          freshDoneTasks,
-          obligationDoneTasks,
-        } = prepareSolverInputs(state, context, model)
-
-        const dateStr = getDateStr(day, effectiveBaseDate)
-        const dayOfWeek = getDayOfWeek(dateStr)
-        const overflowCutoff = computeOverflowCutoff(day, effectiveContext)
-
-        const clampedLastDoneAt = { ...state.lastDoneAt }
-        if (clampedLastDoneAt[day] !== undefined && clampedLastDoneAt[day] > atMinutes) {
-          clampedLastDoneAt[day] = atMinutes
-        }
-
-        const nextConfirmed = computeLiveAnchorConfirmations(
-          {
-            dayIndex: day,
-            dateStr,
-            dayOfWeek,
-            nowMinutes: day === 0 ? atMinutes : -1,
-            overflowCutoff,
-            lastDoneAt: clampedLastDoneAt[day],
-          },
-          effectiveContext,
-          {
-            confirmedAnchors: state.confirmedAnchors,
-            adhocTasks: state.adhocTasks,
-            skippedTaskIds: [...state.skippedTaskIds, ...state.postponedTasks],
-            doneTasks: freshDoneTasks,
-            obligationDoneTasks,
-            weightOffsets: state.weightOffsets,
-            committedTasks: state.committedTasks,
-          },
-          activeModel
-        )
-
-        set({
-          doneTasks: freshDoneTasks,
-          confirmedAnchors: nextConfirmed,
-          lastDoneAt: clampedLastDoneAt,
-          resolveVersion: state.resolveVersion + 1,
-        })
-      },
-
-      resolveTasks: (day, atMinutes) =>
-        set((state) => ({
-          lastDoneAt: { ...state.lastDoneAt, [day]: atMinutes },
-          resolveVersion: state.resolveVersion + 1,
-        })),
-
       confirmAnchor: (conf) =>
         set((state) => ({
           confirmedAnchors: [
@@ -326,15 +238,6 @@ export const useSchedulerStore = create<SchedulerStore>()(
             ),
             conf,
           ],
-          resolveVersion: state.resolveVersion + 1,
-        })),
-
-      unconfirmAnchor: (anchorId, day) =>
-        set((state) => ({
-          confirmedAnchors: state.confirmedAnchors.filter(
-            (c) => !(c.anchorId === anchorId && c.day === day)
-          ),
-          resolveVersion: state.resolveVersion + 1,
         })),
 
       addAdhocTask: (task) =>

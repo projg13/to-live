@@ -1,5 +1,5 @@
 import assert from 'assert'
-import { computeLiveAnchorConfirmations, makeInstanceKey, solveDay } from '../src/engine/solver'
+import { solveDay } from '../src/engine/solver'
 import { validateBlockDag } from '../src/types/block'
 import { getObligationWeight } from '../src/types/obligation'
 import { getSlotWeight } from '../src/types/routine'
@@ -1112,113 +1112,6 @@ export function runAllTests() {
       name: 'Test 15 (Patch 0009): Task Templates & Routine-Level Task Customizations (Duration, Min-Floor, Title, Origin + Relative Weights)',
       passed: true,
       detail: `Workout customized to "${workoutItem.title}" (45m, W=${workoutItem.weight}) at ${workoutItem.startMinutes}..${workoutItem.endMinutes}; Stretch customized to "${stretchItem.title}" (15m, W=${stretchItem.weight}) at ${stretchItem.startMinutes}..${stretchItem.endMinutes}`,
-    })
-  }
-
-  // Test 16: Convergent Anchor Resolution & Live Anchor Snap-Back After Late Open / Done Marking
-  {
-    const cat = makeBaseCatalog()
-    // Ensure template has Wake@07:00(420), Work@09:00(540), Evening@18:00(1080), Sleep@23:00(1380)
-    cat.templates[0].entries[2].spikeTime = 1080
-    // Add a morning task WITHOUT expiresAfterMinutes whose slotWeights drops to 0 in evening
-    cat.tasks.push({
-      id: 't-morning-stretch',
-      title: 'Morning Stretch',
-      weight: 80,
-      durationMinutes: 60,
-      knobs: { isMother: false, hasWeightCurve: false, hasExpiry: false },
-    })
-    cat.blocks[0] = {
-      id: 'b-morning',
-      name: 'Morning Block',
-      entries: [
-        { taskId: 't-brush', order: 0, isBackground: false },
-        { taskId: 't-morning-stretch', order: 1, isBackground: false },
-      ],
-    }
-    cat.routines[0].taskConfigs = [
-      {
-        taskId: 't-morning-stretch',
-        slotWeights: {
-          's-morning': [
-            { offsetMinutes: 0, value: 80 },
-            { offsetMinutes: 120, value: 0 },
-          ],
-        },
-      },
-    ]
-
-    const nowEvening = 1200 // 20:00
-    // 16A: Even when Brush + zero-weight Stretch sit undone in Morning, Stretch must NOT pre-push Evening past Brush end!
-    const schedWithBrush = solveDay(makeBaseManifold({ nowMinutes: nowEvening }), cat, makeBaseObserver())
-    const eveWithBrush = schedWithBrush.resolvedAnchors.find((a) => a.anchorId === 'a-eve')
-    const cookWithBrush = schedWithBrush.items.find((i) => i.taskId === 't-cook')
-    assert(
-      eveWithBrush && eveWithBrush.actualTime === 1215,
-      `Expected Evening anchor to settle at 1215 (only after Brush 1200..1215, NOT pushed +60m by zero-weight Morning Stretch), got ${eveWithBrush?.actualTime}`
-    )
-    assert(
-      cookWithBrush && cookWithBrush.startMinutes === 1215,
-      `Expected Evening Cook to start at 1215, got ${cookWithBrush?.startMinutes}`
-    )
-
-    // 16B: When Brush (still undone) runs at 20:00..20:15, computeLiveAnchorConfirmations pulls Wake to 20:00 and settles Evening at 20:15
-    const confsPending = computeLiveAnchorConfirmations(
-      makeBaseManifold({ nowMinutes: nowEvening }),
-      cat,
-      makeBaseObserver()
-    )
-    assert(
-      confsPending.some((c) => c.anchorId === 'a-wake' && c.actualTime === nowEvening),
-      `Expected Wake pulled to current time ${nowEvening} while Brush pending, got ${JSON.stringify(confsPending)}`
-    )
-
-    // 16C: Once Brush is marked Done (0 pending morning tasks) even with a stale confirmed lock on Evening@21:30,
-    // computeLiveAnchorConfirmations clears the stale shift and snaps Evening back cleanly to current time (20:00),
-    // and Evening Cook starts right at 20:00!
-    const brushDoneKey = `${makeInstanceKey('routine', cat.routines[0].id, 'a-wake', 't-brush')}:2026-11-03`
-    const stretchDoneKey = `${makeInstanceKey('routine', cat.routines[0].id, 'a-wake', 't-morning-stretch')}:2026-11-03`
-    const staleObserver = makeBaseObserver({
-      doneTasks: [brushDoneKey],
-      confirmedAnchors: [{ anchorId: 'a-eve', actualTime: 1290, day: 0 }],
-    })
-    const liveConfsAfterMorningDone = computeLiveAnchorConfirmations(
-      makeBaseManifold({ nowMinutes: nowEvening }),
-      cat,
-      staleObserver
-    )
-    const schedAfterResolveAnchors = solveDay(
-      makeBaseManifold({ nowMinutes: nowEvening }),
-      cat,
-      { ...staleObserver, confirmedAnchors: liveConfsAfterMorningDone }
-    )
-    const eveResolved = schedAfterResolveAnchors.resolvedAnchors.find((a) => a.anchorId === 'a-eve')
-    const cookResolved = schedAfterResolveAnchors.items.find((i) => i.taskId === 't-cook')
-    assert(
-      eveResolved && eveResolved.actualTime === nowEvening,
-      `Expected Resolve Anchors to snap Evening back from 1290 to ${nowEvening}, got ${eveResolved?.actualTime}`
-    )
-    assert(
-      cookResolved && cookResolved.startMinutes === nowEvening,
-      `Expected Cook Dinner to schedule right at ${nowEvening}, got ${cookResolved?.startMinutes}`
-    )
-
-    // 16D: Even when NO pending tasks exist anywhere (Evening Cook also Done), Evening snaps cleanly to current time 20:00
-    const cookDoneKey = `${makeInstanceKey('routine', cat.routines[0].id, 'a-eve', 't-cook')}:2026-11-03`
-    const liveConfsAllDone = computeLiveAnchorConfirmations(
-      makeBaseManifold({ nowMinutes: nowEvening }),
-      cat,
-      { ...staleObserver, doneTasks: [brushDoneKey, stretchDoneKey, cookDoneKey] }
-    )
-    assert(
-      liveConfsAllDone.some((c) => c.anchorId === 'a-eve' && c.actualTime === nowEvening),
-      `Expected Evening to snap to ${nowEvening} even with 0 pending tasks, got ${JSON.stringify(liveConfsAllDone)}`
-    )
-
-    results.push({
-      name: 'Test 16: Convergent Anchor Pass + Live Anchor Snap-Back (No Ghost Morning Push & 0-Pending Snap)',
-      passed: true,
-      detail: `Zero-weight morning task did not poison Evening (${eveWithBrush.actualTime}); after morning done & Resolve Anchors Evening snapped ${staleObserver.confirmedAnchors[0].actualTime} -> ${eveResolved.actualTime}`,
     })
   }
 

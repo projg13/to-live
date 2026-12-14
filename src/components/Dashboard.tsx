@@ -149,7 +149,7 @@ function Dashboard() {
   // Virtual time: debug override or real clock
   const virtualTime = debugTimeOverride ?? currentTime
 
-  const buildContext = (overrideTime?: number): ResolveContext => ({
+  const buildContext = (): ResolveContext => ({
     tasks: JSON.parse(JSON.stringify(tasks)),
     anchors: JSON.parse(JSON.stringify(anchors)),
     templates,
@@ -161,7 +161,7 @@ function Dashboard() {
     weekPlan: weekPlan.days,
     calendarEvents,
     baseDate: debugDateOverride ?? undefined,
-    currentTimeMinutes: overrideTime ?? virtualTime,
+    currentTimeMinutes: virtualTime,
   })
 
   useEffect(() => {
@@ -279,32 +279,16 @@ function Dashboard() {
           </div>
 
           <div className="flex flex-col gap-2 w-full max-w-xs">
-            <div className="grid grid-cols-2 gap-2 w-full">
-              <button
-                onClick={() => {
-                  const targetTime = debugTimeOverride !== null ? debugTimeOverride : getCurrentMinutes()
-                  if (debugTimeOverride === null) setCurrentTime(targetTime)
-                  scheduler.resolveAnchors(buildContext(targetTime), targetTime, selectedDay)
-                }}
-                className="flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold bg-indigo-500 hover:bg-indigo-600 text-white shadow-md shadow-indigo-950/30 transition-all active:scale-95 cursor-pointer"
-                title="Clear stale anchor locks and re-resolve anchors around current time and pending tasks"
-              >
-                ⚓ Resolve Anchors
-              </button>
-              <button
-                onClick={() => {
-                  const liveNow = getCurrentMinutes()
-                  setDebugTimeOverride(null) // Reset to live clock
-                  setCurrentTime(liveNow)
-                  scheduler.resolveTasks(selectedDay, liveNow)
-                }}
-                className="flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-600 text-slate-950 shadow-md shadow-cyan-950/30 transition-all active:scale-95 cursor-pointer"
-                title="Re-resolve tasks from current live time around resolved anchors"
-              >
-                <ResetIcon />
-                Resolve Tasks
-              </button>
-            </div>
+            <button
+              onClick={() => {
+                setDebugTimeOverride(null) // Reset to live clock
+                scheduler.recalibrateFrom(virtualTime, selectedDay)
+              }}
+              className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-sm font-bold bg-cyan-500 hover:bg-cyan-600 text-slate-950 shadow-md shadow-cyan-950/30 transition-all active:scale-95 cursor-pointer w-full"
+            >
+              <ResetIcon />
+              Recalculate
+            </button>
             {/* Unified Commit Return + Undo Span */}
             {(() => {
               const activeCommit = Object.values(scheduler.committedTasks)[0]
@@ -628,17 +612,8 @@ function Dashboard() {
                         <div>
                           <strong className="text-slate-200 font-semibold">{anchor.name}</strong>
                           {conf && (
-                            <span className="inline-flex items-center gap-1 text-[10px] text-indigo-300 font-bold ml-2 uppercase tracking-wider bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-900/30">
+                            <span className="text-[10px] text-indigo-455 font-bold ml-2 uppercase tracking-wider bg-indigo-950/50 px-1.5 py-0.5 rounded border border-indigo-900/20">
                               Confirmed
-                              <button
-                                type="button"
-                                onClick={() => scheduler.unconfirmAnchor(anchor.id, selectedDay)}
-                                className="text-slate-400 hover:text-rose-400 cursor-pointer ml-0.5"
-                                title="Clear manual anchor lock"
-                                aria-label={`Reset ${anchor.name} confirmation`}
-                              >
-                                ✕
-                              </button>
                             </span>
                           )}
                         </div>
@@ -650,7 +625,7 @@ function Dashboard() {
                           defaultValue={toTimeStr(displayTime)}
                           key={`anchor-input-${displayTime}`}
                           onBlur={(e) => {
-                            if (e.target.value && e.target.value !== toTimeStr(displayTime)) {
+                            if (e.target.value) {
                               const [h, m] = e.target.value.split(':').map(Number)
                               scheduler.confirmAnchor({
                                 anchorId: anchor.id,
