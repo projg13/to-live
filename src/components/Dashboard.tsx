@@ -77,6 +77,10 @@ function getCurrentMinutes() {
   return now.getHours() * 60 + now.getMinutes()
 }
 
+// Start each app launch anchored to an active committed time when available;
+// switch to live clock once the user explicitly recalibrates or commits in-session.
+let sessionClockMode: 'startup' | 'live' = 'startup'
+
 function Dashboard() {
   const scheduler = useSchedulerStore()
   const { tasks } = useTaskStore()
@@ -146,8 +150,19 @@ function Dashboard() {
     return () => clearInterval(timer)
   }, [selectedDay])
 
-  // Virtual time: debug override or real clock
-  const virtualTime = debugTimeOverride ?? currentTime
+  const [clockMode, setClockMode] = useState<'startup' | 'live'>(() => sessionClockMode)
+  const updateClockMode = (mode: 'startup' | 'live') => {
+    sessionClockMode = mode
+    setClockMode(mode)
+  }
+
+  const activeCommitTime = Object.values(scheduler.committedTasks)[0] ?? null
+  const isUsingCommitTime =
+    debugTimeOverride === null && clockMode === 'startup' && activeCommitTime !== null
+
+  // Virtual time: debug override, active committed time on app open, or real clock
+  const virtualTime =
+    debugTimeOverride ?? (isUsingCommitTime ? activeCommitTime : currentTime)
 
   const buildContext = (): ResolveContext => ({
     tasks: JSON.parse(JSON.stringify(tasks)),
@@ -259,6 +274,8 @@ function Dashboard() {
                   ? 'Future Day Preview'
                   : debugTimeOverride !== null
                   ? 'Debug Time'
+                  : isUsingCommitTime
+                  ? 'Committed Time'
                   : 'Current Time'}
               </div>
               <div className={`font-mono text-2xl font-bold tracking-tight drop-shadow-[0_0_8px_rgba(34,211,238,0.25)] ${
@@ -266,6 +283,8 @@ function Dashboard() {
                   ? 'text-indigo-300'
                   : debugTimeOverride !== null
                   ? 'text-amber-400'
+                  : isUsingCommitTime
+                  ? 'text-emerald-400'
                   : 'text-cyan-400'
               }`}>
                 {selectedDay > 0 ? (daySchedule?.date ?? 'Full Day') : formatTime(virtualTime)}
@@ -282,6 +301,7 @@ function Dashboard() {
             <button
               onClick={() => {
                 const liveNow = getCurrentMinutes()
+                updateClockMode('live')
                 setDebugTimeOverride(null) // Reset to live clock
                 setCurrentTime(liveNow)
                 scheduler.recalibrateFrom(liveNow, selectedDay)
@@ -293,9 +313,11 @@ function Dashboard() {
             </button>
             {/* Unified Commit Return + Undo Span */}
             {(() => {
-              const activeCommit = Object.values(scheduler.committedTasks)[0]
-              const commitTime = activeCommit ?? scheduler.lastCommitTime ?? null
-              const isViewingSnapshot = commitTime !== null && debugTimeOverride === commitTime
+              const commitTime = activeCommitTime ?? scheduler.lastCommitTime ?? null
+              const isViewingSnapshot =
+                commitTime !== null &&
+                (debugTimeOverride === commitTime ||
+                  (isUsingCommitTime && commitTime === activeCommitTime))
 
               return (
                 <div className="flex items-stretch w-full rounded-xl border border-slate-850 bg-slate-950/65 overflow-hidden shadow-sm">
@@ -303,6 +325,7 @@ function Dashboard() {
                     <>
                       <button
                         onClick={() => {
+                          updateClockMode('startup')
                           setDebugTimeOverride(commitTime)
                           scheduler.recalibrateFrom(commitTime, selectedDay)
                         }}
@@ -330,7 +353,10 @@ function Dashboard() {
               )
             })()}
             <button
-              onClick={() => scheduler.clearSchedule()}
+              onClick={() => {
+                updateClockMode('startup')
+                scheduler.clearSchedule()
+              }}
               className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-semibold bg-slate-950/65 hover:bg-rose-950/30 text-rose-400 hover:text-rose-300 transition-all border border-slate-850 hover:border-rose-900/40 active:scale-95 cursor-pointer w-full"
             >
               <TrashIcon />
@@ -414,6 +440,7 @@ function Dashboard() {
               {(debugTimeOverride !== null || debugDateOverride !== null) && (
                 <button
                   onClick={() => {
+                    updateClockMode('live')
                     setDebugTimeOverride(null)
                     setDebugDateOverride(null)
                   }}
@@ -436,7 +463,7 @@ function Dashboard() {
                 type="range"
                 min={0}
                 max={1439}
-                value={debugTimeOverride ?? currentTime}
+                value={virtualTime}
                 onChange={(e) => setDebugTimeOverride(Number(e.target.value))}
                 className="w-full h-2 bg-slate-950 border border-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
               />
@@ -805,7 +832,13 @@ function Dashboard() {
                         {/* Commit / Uncommit */}
                         {!isDone && isCurrent && !scheduler.committedTasks[item.instanceKey] && (
                           <button
-                            onClick={() => scheduler.commitTask(item.instanceKey, virtualTime)}
+                            onClick={() => {
+                              // Keep live clock ticking for duration countdown when committing during a live session
+                              if (!isUsingCommitTime && debugTimeOverride === null) {
+                                updateClockMode('live')
+                              }
+                              scheduler.commitTask(item.instanceKey, virtualTime)
+                            }}
                             className="flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold bg-indigo-950/30 hover:bg-indigo-900/30 text-indigo-400 border border-indigo-800/30 transition-all active:scale-95 cursor-pointer"
                             title="Lock start time for accurate time remaining"
                           >
