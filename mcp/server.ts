@@ -43,6 +43,7 @@ import {
   goToPin,
   listScheduleOverview,
   markTaskDone,
+  parseTimeToMinutes,
   recalculateSchedule,
   removeAdhocTask,
   resetSchedule,
@@ -292,7 +293,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
     {
       title: 'List Anchors & Slots',
       description:
-        'List anchors, slots, and anchor templates so you can look up valid anchorId and slotId values for routines.',
+        'List anchors, slots, and anchor templates with resolved anchorName, slotName, spikeTimeFormatted, slot endTimeFormatted, and slot durationMinutes so you can map routine timings accurately.',
       inputSchema: {},
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
@@ -505,7 +506,8 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
     'list_routines',
     {
       title: 'List Routines',
-      description: 'List routines with attached blocks, anchors, and effective ordered tasks.',
+      description:
+        'List routines with usedInDayPlans (weekday/template mappings), blockConfigs[].anchorSchedules (anchor start/end/slot window times), and orderedTasks enriched with slotTimings, idealTimeFormatted, idealEndTimeFormatted, expiryByTemplate, and slotWeightsResolved.',
       inputSchema: {
         enabledOnly: z.boolean().optional(),
         search: z.string().optional().describe('Case-insensitive substring filter on routine name'),
@@ -519,7 +521,8 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
     'get_routine',
     {
       title: 'Get Routine',
-      description: 'Get full details of a routine by ID, including effective task order and configs.',
+      description:
+        'Get full details of a routine by ID, including usedInDayPlans, anchorSchedules (slot start/end/duration per template), effective weights, formatted start/end/expiry times, and resolved slotWeights curve windows.',
       inputSchema: {
         routineId: z.string().min(1),
       },
@@ -572,7 +575,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
     {
       title: 'Set Routine Task Config',
       description:
-        'Update or reset per-task overrides (duration, relativeWeight, slotWeights, idealTime, expiry, label) inside a routine.',
+        'Update or reset per-task overrides inside a routine. idealTime/idealEndTime accept "HH:MM", "H:MM AM/PM", or minutes. slotWeights offsets are relative to the slot anchor start time (spikeTime): 1 point = flat slab from offset onward; 2+ points = piecewise linear window strictly 0 outside [first, last]. relativeWeight adds onto positive curve/fallback values. Use slotWeightPatch to update/remove a single slot curve without replacing other slots.',
       inputSchema: {
         routineId: z.string().min(1),
         taskId: z.string().min(1),
@@ -581,16 +584,52 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
         durationMinutes: z.number().positive().nullable().optional(),
         minDurationMinutes: z.number().positive().nullable().optional(),
         relativeWeight: z.number().nullable().optional(),
-        slotWeights: z.record(z.string(), z.array(slotWeightPointSchema)).nullable().optional(),
+        slotWeights: z
+          .record(z.string(), z.array(slotWeightPointSchema))
+          .nullable()
+          .optional()
+          .describe('Replace full slotId -> [{ offsetMinutes, value }] map (null clears all)'),
+        slotWeightPatch: z
+          .object({
+            slotId: z.string().min(1).optional(),
+            slotName: z.string().min(1).optional(),
+            points: z
+              .array(slotWeightPointSchema)
+              .nullable()
+              .describe('Points relative to slot anchor start, or null/[] to remove this slot curve'),
+          })
+          .optional()
+          .describe('Update or remove a single slot curve by slotId or slotName'),
         fallbackWeight: z.number().nullable().optional(),
         expiresAfterMinutes: z.number().nonnegative().nullable().optional(),
-        idealTime: z.number().min(0).max(1439).nullable().optional(),
-        idealEndTime: z.number().min(0).max(2880).nullable().optional(),
+        idealTime: z
+          .union([z.string().min(1), z.number().min(0).max(1439)])
+          .nullable()
+          .optional()
+          .describe('Ideal start time ("07:30", "7:30 AM", or 0..1439 minutes), or null to clear'),
+        idealEndTime: z
+          .union([z.string().min(1), z.number().min(0).max(2880)])
+          .nullable()
+          .optional()
+          .describe('Hard ideal end boundary ("09:00", "9:00 AM", or 0..2880 minutes), or null to clear'),
         selectedAlterEgoId: z.string().nullable().optional(),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    async (args) => runWrite((slices) => setRoutineTaskConfig(slices, args))
+    async (args) =>
+      runWrite((slices) =>
+        setRoutineTaskConfig(slices, {
+          ...args,
+          idealTime:
+            args.idealTime === null || args.idealTime === undefined
+              ? args.idealTime
+              : parseTimeToMinutes(args.idealTime, 1439),
+          idealEndTime:
+            args.idealEndTime === null || args.idealEndTime === undefined
+              ? args.idealEndTime
+              : parseTimeToMinutes(args.idealEndTime, 2880),
+        })
+      )
   )
 
   server.registerTool(

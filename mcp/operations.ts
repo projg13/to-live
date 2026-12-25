@@ -7,7 +7,7 @@ import type {
   RoutineTaskConfig,
   SlotWeightPoint,
 } from '../src/types/routine.ts'
-import type { Anchor, AnchorTemplate, Slot } from '../src/types/anchor.ts'
+import { formatTime, type Anchor, type AnchorTemplate, type Slot } from '../src/types/anchor.ts'
 import type { CalendarEvent, DayPlan, EventTemplate, WeekPlan } from '../src/types/planner.ts'
 import type { Obligation } from '../src/types/obligation.ts'
 import type { RecoveryPlan } from '../src/types/recovery.ts'
@@ -200,25 +200,120 @@ export function persistDomainSlices(envelope: LoadedStateEnvelope, slices: Domai
   writeZustandSlice(envelope, STORE_KEYS.menu, slices.menu)
 }
 
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+function formatMinutesLabel(minutes: number): string {
+  const rounded = Math.round(minutes)
+  const dayShift = Math.floor(rounded / 1440)
+  const mod = ((rounded % 1440) + 1440) % 1440
+  const label = formatTime(mod)
+  if (dayShift > 0) return `${label} (+${dayShift}d)`
+  if (dayShift < 0) return `${label} (${dayShift}d)`
+  return label
+}
+
+interface AnchorScheduleEntry {
+  templateId: string
+  templateName: string
+  usedByThisRoutine: boolean
+  anchorId: string
+  anchorName: string | null
+  slotId: string
+  slotName: string | null
+  startMinutes: number
+  startFormatted: string
+  endMinutes: number
+  endFormatted: string
+  durationMinutes: number
+}
+
+function getTemplateSchedules(slices: DomainSlices): Map<string, AnchorScheduleEntry[]> {
+  const anchorMap = new Map(slices.anchors.state.anchors.map((a) => [a.id, a.name]))
+  const slotMap = new Map(slices.anchors.state.slots.map((s) => [s.id, s.name]))
+  const byTemplate = new Map<string, AnchorScheduleEntry[]>()
+
+  for (const tpl of slices.anchors.state.templates) {
+    const sorted = [...tpl.entries].sort((a, b) => a.spikeTime - b.spikeTime)
+    const entries: AnchorScheduleEntry[] = sorted.map((e, idx) => {
+      const next = sorted[idx + 1]
+      const endMinutes = next ? next.spikeTime : 1440
+      return {
+        templateId: tpl.id,
+        templateName: tpl.name,
+        usedByThisRoutine: false,
+        anchorId: e.anchorId,
+        anchorName: anchorMap.get(e.anchorId) ?? null,
+        slotId: e.slotId,
+        slotName: e.slotId ? (slotMap.get(e.slotId) ?? null) : null,
+        startMinutes: e.spikeTime,
+        startFormatted: formatMinutesLabel(e.spikeTime),
+        endMinutes,
+        endFormatted: formatMinutesLabel(endMinutes),
+        durationMinutes: Math.max(0, endMinutes - e.spikeTime),
+      }
+    })
+    byTemplate.set(tpl.id, entries)
+  }
+  return byTemplate
+}
+
+function assertSlotsExist(slotIds: string[], slices: DomainSlices): void {
+  const valid = new Map(slices.anchors.state.slots.map((s) => [s.id, s.name]))
+  for (const id of slotIds) {
+    if (!valid.has(id)) {
+      const available = [...valid.entries()].map(([sid, name]) => `${sid} (${name})`).join(', ')
+      throw new Error(
+        `Slot not found: "${id}".${available ? ` Available slots: ${available}` : ''}`
+      )
+    }
+  }
+}
+
+function resolveRoutineTaskConfigsSlotWeights(
+  taskConfigs: RoutineTaskConfig[] | undefined,
+  slices: DomainSlices
+): void {
+  if (!taskConfigs) return
+  for (const tc of taskConfigs) {
+    if (tc.slotWeights) {
+      assertSlotsExist(Object.keys(tc.slotWeights), slices)
+    }
+  }
+}
+
 function getOrderedRoutineTaskViews(
   routine: Routine,
   slices: DomainSlices
-): {
-  taskId: string
-  title: string
-  blockId: string
-  blockName: string
-  anchorId: string
-  anchorName: string
-  isBackground: boolean
-  relativeWeight: number
-  durationMinutes: number
-  config?: RoutineTaskConfig
-}[] {
+) {
   const taskMap = new Map(slices.tasks.state.tasks.map((t) => [t.id, t]))
   const blockMap = new Map(slices.blocks.state.blocks.map((b) => [b.id, b]))
-  const anchorMap = new Map(slices.anchors.state.anchors.map((a) => [a.id, a]))
+  const anchorMap = new Map(slices.anchors.state.anchors.map((a) => [a.id, a.name]))
+  const slotMap = new Map(slices.anchors.state.slots.map((s) => [s.id, s.name]))
   const configMap = new Map((routine.taskConfigs ?? []).map((tc) => [tc.taskId, tc]))
+  const templateSchedules = getTemplateSchedules(slices)
+  const usedTemplateIds = new Set(
+    slices.planner.state.dayPlans
+      .filter((dp) => dp.routineIds.includes(routine.id) && dp.templateId)
+      .map((dp) => dp.templateId)
+  )
+
+  const allAnchorSchedules: AnchorScheduleEntry[] = []
+  for (const [tplId, entries] of templateSchedules) {
+    for (const entry of entries) {
+      allAnchorSchedules.push({
+        ...entry,
+        usedByThisRoutine: usedTemplateIds.has(tplId),
+      })
+    }
+  }
+
+  const slotStartLookup = new Map<string, AnchorScheduleEntry[]>()
+  for (const entry of allAnchorSchedules) {
+    if (!entry.slotId) continue
+    const list = slotStartLookup.get(entry.slotId) ?? []
+    list.push(entry)
+    slotStartLookup.set(entry.slotId, list)
+  }
 
   const fetched: {
     taskId: string
@@ -228,8 +323,44 @@ function getOrderedRoutineTaskViews(
     anchorId: string
     anchorName: string
     isBackground: boolean
+    routineBaseWeight: number
     relativeWeight: number
+    effectiveBaseWeight: number
     durationMinutes: number
+    idealTime: number | null
+    idealTimeFormatted: string | null
+    idealEndTime: number | null
+    idealEndTimeFormatted: string | null
+    expiresAfterMinutes: number | null
+    expiryByTemplate: {
+      templateId: string
+      templateName: string
+      usedByThisRoutine: boolean
+      anchorStartFormatted: string
+      expiryMinutes: number
+      expiryFormatted: string
+    }[]
+    slotTimings: AnchorScheduleEntry[]
+    slotWeightsResolved: {
+      slotId: string
+      slotName: string | null
+      mode: 'flat_slab' | 'piecewise_window' | 'empty'
+      fallbackWeight: number
+      effectiveFallbackWeight: number
+      summary: string
+      points: {
+        offsetMinutes: number
+        rawValue: number
+        effectiveValue: number
+        resolvedByTemplate: {
+          templateId: string
+          templateName: string
+          usedByThisRoutine: boolean
+          timeMinutes: number
+          timeFormatted: string
+        }[]
+      }[]
+    }[]
     config?: RoutineTaskConfig
   }[] = []
   const seen = new Set<string>()
@@ -237,23 +368,117 @@ function getOrderedRoutineTaskViews(
   for (const bc of routine.blockConfigs) {
     const block = blockMap.get(bc.blockId)
     if (!block) continue
-    const anchor = anchorMap.get(bc.anchorId)
+    const anchorName = anchorMap.get(bc.anchorId)
+    const slotTimings = allAnchorSchedules.filter((e) => e.anchorId === bc.anchorId)
     const sorted = [...block.entries].sort((a, b) => a.order - b.order)
     for (const entry of sorted) {
       if (seen.has(entry.taskId)) continue
       seen.add(entry.taskId)
       const task = taskMap.get(entry.taskId)
       const cfg = configMap.get(entry.taskId)
+      const routineBaseWeight =
+        routine.baseWeight !== undefined ? routine.baseWeight : (task?.weight || 100)
+      const relativeWeight = cfg?.relativeWeight ?? 0
+      const effectiveBaseWeight = Math.max(0, routineBaseWeight + relativeWeight)
+      const rawFallback = cfg?.fallbackWeight ?? 0
+      const effectiveFallbackWeight =
+        rawFallback > 0 ? Math.max(0, rawFallback + relativeWeight) : rawFallback
+
+      const slotWeightsResolved = Object.entries(cfg?.slotWeights ?? {}).map(([slotId, pts]) => {
+        const slotName = slotMap.get(slotId) ?? null
+        const slotAnchors = slotStartLookup.get(slotId) ?? []
+        const sortedPts = [...pts].sort((a, b) => a.offsetMinutes - b.offsetMinutes)
+        const mode: 'flat_slab' | 'piecewise_window' | 'empty' =
+          sortedPts.length === 0
+            ? 'empty'
+            : sortedPts.length === 1
+              ? 'flat_slab'
+              : 'piecewise_window'
+
+        const points = sortedPts.map((pt) => {
+          const effectiveValue = pt.value > 0 ? Math.max(0, pt.value + relativeWeight) : 0
+          return {
+            offsetMinutes: pt.offsetMinutes,
+            rawValue: pt.value,
+            effectiveValue,
+            resolvedByTemplate: slotAnchors.map((sa) => ({
+              templateId: sa.templateId,
+              templateName: sa.templateName,
+              usedByThisRoutine: sa.usedByThisRoutine,
+              timeMinutes: sa.startMinutes + pt.offsetMinutes,
+              timeFormatted: formatMinutesLabel(sa.startMinutes + pt.offsetMinutes),
+            })),
+          }
+        })
+
+        const preferredAnchor =
+          slotAnchors.find((sa) => sa.usedByThisRoutine) ?? slotAnchors[0]
+        const label = slotName ?? slotId
+        let summary = `${label}: empty`
+        if (mode === 'flat_slab' && points[0]) {
+          const p = points[0]
+          const startStr = preferredAnchor
+            ? `${formatMinutesLabel(preferredAnchor.startMinutes + p.offsetMinutes)} (${preferredAnchor.templateName}, offset ${p.offsetMinutes >= 0 ? '+' : ''}${p.offsetMinutes}m)`
+            : `offset ${p.offsetMinutes >= 0 ? '+' : ''}${p.offsetMinutes}m from slot start`
+          summary = `${label}: flat slab eff W=${p.effectiveValue} (raw ${p.rawValue}) from ${startStr} onward`
+        } else if (mode === 'piecewise_window' && points.length >= 2) {
+          const first = points[0]
+          const last = points[points.length - 1]
+          const windowStr = preferredAnchor
+            ? `${formatMinutesLabel(preferredAnchor.startMinutes + first.offsetMinutes)}–${formatMinutesLabel(preferredAnchor.startMinutes + last.offsetMinutes)} (${preferredAnchor.templateName}, offsets ${first.offsetMinutes >= 0 ? '+' : ''}${first.offsetMinutes}m..${last.offsetMinutes >= 0 ? '+' : ''}${last.offsetMinutes}m)`
+            : `offsets ${first.offsetMinutes >= 0 ? '+' : ''}${first.offsetMinutes}m..${last.offsetMinutes >= 0 ? '+' : ''}${last.offsetMinutes}m`
+          summary = `${label}: piecewise window ${windowStr}, strictly 0 outside`
+        }
+
+        return {
+          slotId,
+          slotName,
+          mode,
+          fallbackWeight: rawFallback,
+          effectiveFallbackWeight,
+          summary,
+          points,
+        }
+      })
+
+      const expiresAfterMinutes = cfg?.expiresAfterMinutes ?? null
+      const expiryByTemplate =
+        expiresAfterMinutes !== null
+          ? slotTimings.map((st) => {
+              const baseStart = cfg?.idealTime ?? st.startMinutes
+              const expiryMinutes = baseStart + expiresAfterMinutes
+              return {
+                templateId: st.templateId,
+                templateName: st.templateName,
+                usedByThisRoutine: st.usedByThisRoutine,
+                anchorStartFormatted: formatMinutesLabel(baseStart),
+                expiryMinutes,
+                expiryFormatted: formatMinutesLabel(expiryMinutes),
+              }
+            })
+          : []
+
       fetched.push({
         taskId: entry.taskId,
         title: cfg?.titleOverride || task?.title || entry.taskId,
         blockId: block.id,
         blockName: block.name,
         anchorId: bc.anchorId,
-        anchorName: anchor?.name ?? (bc.anchorId || 'Unassigned'),
+        anchorName: anchorName ?? (bc.anchorId || 'Unassigned'),
         isBackground: entry.isBackground,
-        relativeWeight: cfg?.relativeWeight ?? 0,
+        routineBaseWeight,
+        relativeWeight,
+        effectiveBaseWeight,
         durationMinutes: cfg?.durationMinutes ?? task?.durationMinutes ?? 30,
+        idealTime: cfg?.idealTime ?? null,
+        idealTimeFormatted: cfg?.idealTime !== undefined ? formatMinutesLabel(cfg.idealTime) : null,
+        idealEndTime: cfg?.idealEndTime ?? null,
+        idealEndTimeFormatted:
+          cfg?.idealEndTime !== undefined ? formatMinutesLabel(cfg.idealEndTime) : null,
+        expiresAfterMinutes,
+        expiryByTemplate,
+        slotTimings,
+        slotWeightsResolved,
         config: cfg,
       })
     }
@@ -349,10 +574,24 @@ function assertRoutineBlockConfigsValid(
 // --- Anchors & Slots (Read-Only Reference) ---
 
 export function listAnchorsAndSlots(slices: DomainSlices) {
+  const templateSchedules = getTemplateSchedules(slices)
   return {
     anchors: slices.anchors.state.anchors,
     slots: slices.anchors.state.slots,
-    templates: slices.anchors.state.templates,
+    templates: slices.anchors.state.templates.map((tpl) => ({
+      ...tpl,
+      entries: (templateSchedules.get(tpl.id) ?? []).map((e) => ({
+        anchorId: e.anchorId,
+        anchorName: e.anchorName,
+        spikeTime: e.startMinutes,
+        spikeTimeFormatted: e.startFormatted,
+        endTime: e.endMinutes,
+        endTimeFormatted: e.endFormatted,
+        durationMinutes: e.durationMinutes,
+        slotId: e.slotId,
+        slotName: e.slotName,
+      })),
+    })),
   }
 }
 
@@ -901,13 +1140,45 @@ export function deleteBlock(
 function enrichRoutine(routine: Routine, slices: DomainSlices) {
   const blockMap = new Map(slices.blocks.state.blocks.map((b) => [b.id, b]))
   const anchorMap = new Map(slices.anchors.state.anchors.map((a) => [a.id, a]))
+  const tplMap = new Map(slices.anchors.state.templates.map((t) => [t.id, t.name]))
+  const templateSchedules = getTemplateSchedules(slices)
+
+  const usedInDayPlans = slices.planner.state.dayPlans
+    .filter((dp) => dp.routineIds.includes(routine.id))
+    .map((dp) => ({
+      dayPlanId: dp.id,
+      dayPlanName: dp.name,
+      templateId: dp.templateId,
+      templateName: tplMap.get(dp.templateId) ?? null,
+      weekdays: Object.entries(slices.planner.state.weekPlan.days)
+        .filter(([, pid]) => pid === dp.id)
+        .map(([day]) => WEEKDAY_NAMES[Number(day)] ?? day),
+    }))
+
+  const usedTemplateIds = new Set(usedInDayPlans.map((dp) => dp.templateId).filter(Boolean))
+
   return {
     ...routine,
-    blockConfigs: routine.blockConfigs.map((bc) => ({
-      ...bc,
-      blockName: blockMap.get(bc.blockId)?.name ?? null,
-      anchorName: anchorMap.get(bc.anchorId)?.name ?? null,
-    })),
+    usedInDayPlans,
+    blockConfigs: routine.blockConfigs.map((bc) => {
+      const anchorSchedules: AnchorScheduleEntry[] = []
+      for (const [tplId, entries] of templateSchedules) {
+        for (const entry of entries) {
+          if (entry.anchorId === bc.anchorId) {
+            anchorSchedules.push({
+              ...entry,
+              usedByThisRoutine: usedTemplateIds.has(tplId),
+            })
+          }
+        }
+      }
+      return {
+        ...bc,
+        blockName: blockMap.get(bc.blockId)?.name ?? null,
+        anchorName: anchorMap.get(bc.anchorId)?.name ?? null,
+        anchorSchedules,
+      }
+    }),
     orderedTasks: getOrderedRoutineTaskViews(routine, slices),
   }
 }
@@ -956,6 +1227,7 @@ export function createRoutine(
       input.taskConfigs.map((tc) => tc.taskId),
       slices
     )
+    resolveRoutineTaskConfigsSlotWeights(input.taskConfigs, slices)
   }
   if (input.taskOrder) {
     assertTasksExist(input.taskOrder, slices)
@@ -1022,6 +1294,7 @@ export function updateRoutine(
       input.taskConfigs.map((tc) => tc.taskId),
       slices
     )
+    resolveRoutineTaskConfigsSlotWeights(input.taskConfigs, slices)
     if (input.taskConfigs.length > 0) next.taskConfigs = input.taskConfigs
     else delete next.taskConfigs
   }
@@ -1090,6 +1363,11 @@ export interface SetRoutineTaskConfigInput {
   minDurationMinutes?: number | null
   relativeWeight?: number | null
   slotWeights?: Record<string, SlotWeightPoint[]> | null
+  slotWeightPatch?: {
+    slotId?: string
+    slotName?: string
+    points: SlotWeightPoint[] | null
+  }
   fallbackWeight?: number | null
   expiresAfterMinutes?: number | null
   idealTime?: number | null
@@ -1142,6 +1420,35 @@ export function setRoutineTaskConfig(
   applyNullable('minDurationMinutes', input.minDurationMinutes)
   applyNullable('relativeWeight', input.relativeWeight)
   applyNullable('slotWeights', input.slotWeights)
+  if (nextTc.slotWeights) {
+    assertSlotsExist(Object.keys(nextTc.slotWeights), slices)
+  }
+  if (input.slotWeightPatch) {
+    const patch = input.slotWeightPatch
+    let targetSlot = patch.slotId
+      ? slices.anchors.state.slots.find((s) => s.id === patch.slotId)
+      : undefined
+    if (!targetSlot && patch.slotName) {
+      const q = patch.slotName.trim().toLowerCase()
+      targetSlot =
+        slices.anchors.state.slots.find((s) => s.name.toLowerCase() === q) ??
+        slices.anchors.state.slots.find((s) => s.name.toLowerCase().includes(q))
+    }
+    if (!targetSlot) {
+      const available = slices.anchors.state.slots.map((s) => `${s.id} (${s.name})`).join(', ')
+      throw new Error(
+        `Slot not found for slotWeightPatch: "${patch.slotId ?? patch.slotName ?? ''}".${available ? ` Available slots: ${available}` : ''}`
+      )
+    }
+    const merged = { ...(nextTc.slotWeights ?? {}) }
+    if (patch.points === null || patch.points.length === 0) {
+      delete merged[targetSlot.id]
+    } else {
+      merged[targetSlot.id] = [...patch.points].sort((a, b) => a.offsetMinutes - b.offsetMinutes)
+    }
+    if (Object.keys(merged).length > 0) nextTc.slotWeights = merged
+    else delete nextTc.slotWeights
+  }
   applyNullable('fallbackWeight', input.fallbackWeight)
   applyNullable('expiresAfterMinutes', input.expiresAfterMinutes)
   applyNullable('idealTime', input.idealTime)

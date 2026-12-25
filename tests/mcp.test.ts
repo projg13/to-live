@@ -1255,3 +1255,149 @@ test('MCP tools cover anchors/slots/templates, events, day/week plans, obligatio
     }
   })
 })
+
+test('MCP routine & anchor tools communicate resolved slot timings, support string times and slotWeightPatch', async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, 'routine-timings-state.json')
+    await fs.writeFile(filePath, JSON.stringify({}), 'utf8')
+
+    const prevStateFile = process.env.TO_LIVE_STATE_FILE
+    process.env.TO_LIVE_STATE_FILE = filePath
+
+    const server = createToLiveMcpServer()
+    const client = new Client({ name: 'routine-timings-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+
+    const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, undefined, `Expected ${name} to succeed, got: ${JSON.stringify(res)}`)
+      return JSON.parse((res.content as { text: string }[])[0].text)
+    }
+
+    const callToolErr = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, true, `Expected ${name} to fail, got: ${JSON.stringify(res)}`)
+      return (res.content as { text: string }[])[0].text
+    }
+
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+      const wake = await callTool('manage_anchor', { action: 'upsert', name: 'Wake' })
+      const workStart = await callTool('manage_anchor', { action: 'upsert', name: 'Work Start' })
+      const morningSlot = await callTool('manage_slot', { action: 'upsert', name: 'Morning' })
+      const workSlot = await callTool('manage_slot', { action: 'upsert', name: 'Work Hours' })
+
+      const tpl = await callTool('manage_anchor_template', {
+        action: 'upsert',
+        name: 'Weekday',
+        entries: [
+          { anchorId: wake.anchor.id, spikeTime: '07:00', slotId: morningSlot.slot.id },
+          { anchorId: workStart.anchor.id, spikeTime: '09:00', slotId: workSlot.slot.id },
+        ],
+      })
+
+      const refs = await callTool('list_anchors_and_slots')
+      assert.equal(refs.data.templates[0].entries[0].anchorName, 'Wake')
+      assert.equal(refs.data.templates[0].entries[0].slotName, 'Morning')
+      assert.equal(refs.data.templates[0].entries[0].spikeTimeFormatted, '7:00 AM')
+      assert.equal(refs.data.templates[0].entries[0].endTimeFormatted, '9:00 AM')
+      assert.equal(refs.data.templates[0].entries[0].durationMinutes, 120)
+
+      const task = await callTool('create_task', { title: 'Journal', durationMinutes: 20, weight: 80 })
+      const blk = await callTool('create_block', {
+        name: 'Morning Block',
+        entries: [{ taskId: task.task.id, order: 0 }],
+      })
+      const routine = await callTool('create_routine', {
+        name: 'Daily Morning',
+        baseWeight: 100,
+        blockConfigs: [{ blockId: blk.block.id, anchorId: wake.anchor.id }],
+        enabled: true,
+      })
+      const dayPlan = await callTool('manage_day_plan', {
+        action: 'upsert',
+        name: 'Work Day',
+        templateId: tpl.template.id,
+        routineIds: [routine.routine.id],
+      })
+      await callTool('set_week_plan', { dayOfWeek: 1, dayPlanId: dayPlan.dayPlan.id })
+
+      // Reject unknown slotId with helpful list of available slots
+      const badSlotErr = await callToolErr('set_routine_task_config', {
+        routineId: routine.routine.id,
+        taskId: task.task.id,
+        slotWeights: { 's-missing': [{ offsetMinutes: 0, value: 100 }] },
+      })
+      assert.match(badSlotErr, /Morning/)
+
+      // String times + piecewise window + slotWeightPatch merging without clobbering
+      await callTool('set_routine_task_config', {
+        routineId: routine.routine.id,
+        taskId: task.task.id,
+        relativeWeight: 15,
+        idealTime: '07:15',
+        idealEndTime: '8:45 AM',
+        expiresAfterMinutes: 60,
+        slotWeights: {
+          [morningSlot.slot.id]: [
+            { offsetMinutes: 0, value: 100 },
+            { offsetMinutes: 90, value: 0 },
+          ],
+        },
+        fallbackWeight: 10,
+      })
+      await callTool('set_routine_task_config', {
+        routineId: routine.routine.id,
+        taskId: task.task.id,
+        slotWeightPatch: {
+          slotName: 'Work Hours',
+          points: [{ offsetMinutes: 30, value: 50 }],
+        },
+      })
+
+      const fetched = await callTool('get_routine', { routineId: routine.routine.id })
+      const r = fetched.data
+      assert.equal(r.usedInDayPlans[0].weekdays[0], 'Monday')
+      assert.equal(r.blockConfigs[0].anchorSchedules[0].startFormatted, '7:00 AM')
+      assert.equal(r.blockConfigs[0].anchorSchedules[0].endFormatted, '9:00 AM')
+      assert.equal(r.blockConfigs[0].anchorSchedules[0].usedByThisRoutine, true)
+
+      const tView = r.orderedTasks[0]
+      assert.equal(tView.idealTime, 435)
+      assert.equal(tView.idealTimeFormatted, '7:15 AM')
+      assert.equal(tView.idealEndTime, 525)
+      assert.equal(tView.idealEndTimeFormatted, '8:45 AM')
+      assert.equal(tView.effectiveBaseWeight, 115)
+      assert.equal(tView.expiryByTemplate[0].expiryFormatted, '8:15 AM')
+      assert.equal(tView.slotWeightsResolved.length, 2)
+      const morningCurve = tView.slotWeightsResolved.find(
+        (s: { slotId: string }) => s.slotId === morningSlot.slot.id
+      )
+      assert.equal(morningCurve.mode, 'piecewise_window')
+      assert.equal(morningCurve.effectiveFallbackWeight, 25)
+      assert.equal(morningCurve.points[0].effectiveValue, 115)
+      assert.equal(morningCurve.points[0].resolvedByTemplate[0].timeFormatted, '7:00 AM')
+      assert.equal(morningCurve.points[1].resolvedByTemplate[0].timeFormatted, '8:30 AM')
+      assert.match(morningCurve.summary, /7:00 AM–8:30 AM/)
+      const workCurve = tView.slotWeightsResolved.find(
+        (s: { slotId: string }) => s.slotId === workSlot.slot.id
+      )
+      assert.equal(workCurve.mode, 'flat_slab')
+      assert.equal(workCurve.points[0].resolvedByTemplate[0].timeFormatted, '9:30 AM')
+
+      // Remove one slot curve via slotWeightPatch without dropping Morning
+      await callTool('set_routine_task_config', {
+        routineId: routine.routine.id,
+        taskId: task.task.id,
+        slotWeightPatch: { slotName: 'Work Hours', points: null },
+      })
+      const afterRemove = await callTool('get_routine', { routineId: routine.routine.id })
+      assert.equal(afterRemove.data.orderedTasks[0].slotWeightsResolved.length, 1)
+    } finally {
+      await Promise.all([client.close(), server.close()])
+      if (prevStateFile === undefined) delete process.env.TO_LIVE_STATE_FILE
+      else process.env.TO_LIVE_STATE_FILE = prevStateFile
+    }
+  })
+})

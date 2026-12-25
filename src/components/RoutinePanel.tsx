@@ -39,8 +39,8 @@ function RoutinePanel() {
 
   return (
     <div className="space-y-6 text-slate-100">
-      <div className="border-b border-slate-800 pb-2 flex justify-between items-center">
-        <div>
+      <div className="border-b border-slate-800 pb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
           <h3 className="text-lg font-black tracking-wide text-slate-100 font-sans">
             Routines & Slot Task Customizations
           </h3>
@@ -51,7 +51,7 @@ function RoutinePanel() {
         {!creating && (
           <button
             onClick={() => setCreating(true)}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-600 text-slate-955 shadow-md shadow-cyan-950/20 transition-all active:scale-95 cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-600 text-slate-955 shadow-md shadow-cyan-950/20 transition-all active:scale-95 cursor-pointer self-start sm:self-auto shrink-0"
           >
             <PlusIcon /> New Routine
           </button>
@@ -59,7 +59,7 @@ function RoutinePanel() {
       </div>
 
       {creating && (
-        <div className="bg-slate-955 border border-slate-800 rounded-2xl p-4">
+        <div className="bg-slate-955 border border-slate-800 rounded-2xl p-3 sm:p-4">
           <RoutineEditor
             onSave={(r) => {
               addRoutine(r)
@@ -74,7 +74,7 @@ function RoutinePanel() {
         {routines.map((routine) => {
           if (editing === routine.id) {
             return (
-              <div key={routine.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4">
+              <div key={routine.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-3 sm:p-4">
                 <RoutineEditor
                   initial={routine}
                   onSave={(updated) => {
@@ -94,13 +94,13 @@ function RoutinePanel() {
           return (
             <div
               key={routine.id}
-              className={`flex justify-between items-center py-3.5 px-4 bg-slate-950/40 hover:bg-slate-900 rounded-2xl border border-slate-800/80 shadow-sm transition-all ${
+              className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 py-3.5 px-3.5 sm:px-4 bg-slate-950/40 hover:bg-slate-900 rounded-2xl border border-slate-800/80 shadow-sm transition-all ${
                 !routine.enabled ? 'opacity-40' : ''
               }`}
             >
               <div
                 onClick={() => setEditing(routine.id)}
-                className="cursor-pointer flex-1 space-y-1.5 pr-4"
+                className="cursor-pointer flex-1 min-w-0 space-y-1.5 sm:pr-4"
               >
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-bold text-slate-200 text-[15px]">{routine.name}</span>
@@ -132,7 +132,7 @@ function RoutinePanel() {
               </div>
 
               {/* Duplicate + Toggle */}
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
                 <button
                   onClick={() =>
                     addRoutine({
@@ -526,14 +526,14 @@ function RoutineEditor({
 
       {/* Two-Layer Task Order & Customization List */}
       {orderedRoutineTasks.length > 0 && (
-        <div className="space-y-3 pl-3.5 border-l-2 border-cyan-500/70 bg-slate-900/15 p-3.5 rounded-2xl">
-          <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="space-y-3 border-l-2 border-cyan-500/70 bg-slate-900/15 p-2.5 sm:p-3.5 rounded-2xl">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
               <span className="text-xs font-bold text-slate-200 uppercase tracking-wider block">
                 Routine Tasks ({orderedRoutineTasks.length})
               </span>
               <span className="text-[10px] text-slate-400">
-                Drag tasks to adjust order across blocks. Click a task to expand and edit its fields.
+                Use ↑/↓ on mobile or drag on desktop to reorder. Tap a task to expand and edit its fields.
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -601,7 +601,7 @@ function RoutineEditor({
                   }
                   setTaskConfigs(newConfigs)
                 }}
-                className="text-[10px] px-2 py-1 rounded-lg border border-cyan-800/30 bg-cyan-950/20 text-cyan-400 focus:outline-none cursor-pointer font-bold"
+                className="text-[10px] px-2 py-1 rounded-lg border border-cyan-800/30 bg-cyan-950/20 text-cyan-400 focus:outline-none cursor-pointer font-bold max-w-full"
               >
                 <option value="">⏰ Populate start times…</option>
                 {templates.map((t) => (
@@ -629,7 +629,7 @@ function RoutineEditor({
             </div>
           </div>
 
-          <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
+          <div className="space-y-2 sm:max-h-[600px] sm:overflow-y-auto sm:pr-1">
             {orderedRoutineTasks.map((item, idx) => {
               const { taskId, blockName, anchorName, isBackground, requires } = item
               const task = tasks.find((t) => t.id === taskId)
@@ -690,97 +690,101 @@ function RoutineEditor({
                       setDragOverTaskId(null)
                     }}
                     onClick={() => setExpandedTaskId(isExpanded ? null : taskId)}
-                    className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer select-none"
+                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2.5 cursor-pointer select-none"
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
                       <span
-                        className="text-slate-500 hover:text-cyan-400 cursor-grab active:cursor-grabbing px-0.5 font-mono text-xs"
+                        className="hidden sm:inline text-slate-500 hover:text-cyan-400 cursor-grab active:cursor-grabbing px-0.5 font-mono text-xs shrink-0"
                         title="Drag to reorder"
                       >
                         ⋮⋮
                       </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400 shrink-0">
                         #{idx + 1}
                       </span>
-                      <span className="text-xs font-bold text-slate-100 tracking-wide truncate">
-                        {config?.titleOverride || task.title}
-                      </span>
-                      {config?.titleOverride && (
-                        <span className="text-[10px] text-slate-500 truncate">
-                          (tpl: {task.title})
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
+                        <span className="text-xs font-bold text-slate-100 tracking-wide break-words">
+                          {config?.titleOverride || task.title}
                         </span>
-                      )}
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-400">
-                        📦 {blockName} · ⚓ {anchorName}
-                      </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">
-                        {effectiveDur}m
-                      </span>
-                      {isBackground && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-950/40 border border-purple-800/40 text-purple-300">
-                          bg
+                        {config?.titleOverride && (
+                          <span className="text-[10px] text-slate-500 break-words">
+                            (tpl: {task.title})
+                          </span>
+                        )}
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-400">
+                          📦 {blockName} · ⚓ {anchorName}
                         </span>
-                      )}
-                      {requires && requires.length > 0 && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950/40 border border-amber-800/40 text-amber-300">
-                          after {requires.length}
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">
+                          {effectiveDur}m
                         </span>
-                      )}
+                        {isBackground && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-950/40 border border-purple-800/40 text-purple-300">
+                            bg
+                          </span>
+                        )}
+                        {requires && requires.length > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950/40 border border-amber-800/40 text-amber-300">
+                            after {requires.length}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div
-                      className="flex items-center gap-1.5 shrink-0"
+                      className="flex items-center justify-between sm:justify-end flex-wrap gap-1.5 w-full sm:w-auto sm:shrink-0 pl-8 sm:pl-0"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950/40 border border-cyan-900/40 text-cyan-300">
                         ⚡ W: {effectiveFlatW} ({baseW} {relW >= 0 ? `+ ${relW}` : `- ${Math.abs(relW)}`}){hasSlotCurves ? ' · curve' : ''}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => moveTaskByOffset(idx, -1)}
-                        disabled={idx === 0}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                        title="Move up"
-                      >
-                        ↑
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveTaskByOffset(idx, 1)}
-                        disabled={idx === orderedRoutineTasks.length - 1}
-                        className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                        title="Move down"
-                      >
-                        ↓
-                      </button>
-                      {config && (
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => removeTaskConfig(taskId)}
-                          className="text-[10px] px-1.5 py-0.5 rounded text-slate-500 hover:bg-rose-950/30 hover:text-rose-400 transition-all cursor-pointer"
-                          title="Reset task to template defaults"
+                          onClick={() => moveTaskByOffset(idx, -1)}
+                          disabled={idx === 0}
+                          className="min-w-[28px] px-1.5 py-1 sm:py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                          title="Move up"
                         >
-                          Reset
+                          ↑
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setExpandedTaskId(isExpanded ? null : taskId)}
-                        className="px-1.5 py-0.5 rounded text-xs text-slate-400 hover:text-cyan-300 cursor-pointer"
-                        title={isExpanded ? 'Collapse fields' : 'Expand fields'}
-                      >
-                        {isExpanded ? '▾' : '▸'}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => moveTaskByOffset(idx, 1)}
+                          disabled={idx === orderedRoutineTasks.length - 1}
+                          className="min-w-[28px] px-1.5 py-1 sm:py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-800 text-slate-400 hover:text-cyan-300 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                          title="Move down"
+                        >
+                          ↓
+                        </button>
+                        {config && (
+                          <button
+                            type="button"
+                            onClick={() => removeTaskConfig(taskId)}
+                            className="text-[10px] px-1.5 py-1 sm:py-0.5 rounded text-slate-500 hover:bg-rose-950/30 hover:text-rose-400 transition-all cursor-pointer"
+                            title="Reset task to template defaults"
+                          >
+                            Reset
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedTaskId(isExpanded ? null : taskId)}
+                          className="min-w-[28px] px-1.5 py-1 sm:py-0.5 rounded text-xs text-slate-400 hover:text-cyan-300 cursor-pointer"
+                          title={isExpanded ? 'Collapse fields' : 'Expand fields'}
+                        >
+                          {isExpanded ? '▾' : '▸'}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
                   {/* Layer 2: Expanded Customization Fields (only shown for selected task) */}
                   {isExpanded && (
-                    <div className="px-3.5 pb-3.5 pt-3 border-t border-slate-800/80 space-y-3">
+                    <div className="px-2.5 sm:px-3.5 pb-3.5 pt-3 border-t border-slate-800/80 space-y-3">
 
                   {/* Row 1: Duration Override, Min Floor Override, Relative Weight, Custom Label */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
-                    <div>
+                    <div className="min-w-0">
                       <label className="text-[9px] font-bold text-cyan-400 uppercase tracking-wider block mb-0.5">
                         Slot Duration (min)
                       </label>
@@ -853,8 +857,8 @@ function RoutineEditor({
                   </div>
 
                   {/* Row 2: Start Time (idealTime), End Boundary (idealEndTime), Expiry Offset (min) */}
-                  <div className="grid grid-cols-3 gap-2.5 bg-slate-900/40 p-2.5 rounded-lg border border-slate-800/60">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-900/40 p-2.5 rounded-lg border border-slate-800/60">
+                    <div className="min-w-0">
                       <label className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">
                         Start Time (Window)
                       </label>
@@ -906,7 +910,7 @@ function RoutineEditor({
 
                   {/* Alter-Ego preset selector */}
                   {task.knobs?.hasAlterEgos && task.alterEgos && task.alterEgos.length > 0 && (
-                    <div className="pt-1 flex items-center justify-between gap-2">
+                    <div className="pt-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                       <label className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider">
                         🎭 Selected Alter-Ego Mode:
                       </label>
@@ -915,7 +919,7 @@ function RoutineEditor({
                         onChange={(e) =>
                           setTaskConfig(taskId, { selectedAlterEgoId: e.target.value || undefined })
                         }
-                        className="text-xs px-2.5 py-1 bg-slate-950 border border-slate-800 rounded-lg text-slate-200 focus:outline-none cursor-pointer"
+                        className="text-xs px-2.5 py-1 bg-slate-950 border border-slate-800 rounded-lg text-slate-200 focus:outline-none cursor-pointer w-full sm:w-auto"
                       >
                         <option value="">(Auto-detect by start delay)</option>
                         {task.alterEgos.map((ae) => (
@@ -1023,7 +1027,7 @@ function RoutineEditor({
 
                           {/* Flat mode: single weight input */}
                           {isFlat && (
-                            <div className="flex items-center gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
                               <span className="text-slate-400">Slot Base Weight:</span>
                               <input
                                 type="number"
@@ -1159,7 +1163,7 @@ function RoutineEditor({
       )}
 
       {/* Save / Discard Actions */}
-      <div className="flex items-center justify-between border-t border-slate-800 pt-4 mt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-4 mt-4">
         <div className="flex gap-2">
           <button
             onClick={handleSave}
