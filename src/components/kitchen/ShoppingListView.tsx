@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useMenuStore } from '../../store/menuStore'
+import SearchBar from '../SearchBar'
 import { analyzeKitchenPlan } from '../../engine/kitchenEngine'
 
 function getLocalTodayIso(): string {
@@ -32,6 +33,7 @@ export default function ShoppingListView() {
   const [manualQty, setManualQty] = useState('1')
   const [manualUnit, setManualUnit] = useState('g')
   const [manualIngId, setManualIngId] = useState('')
+  const [search, setSearch] = useState('')
   const [restockBanner, setRestockBanner] = useState<string | null>(null)
 
   const todayIso = getLocalTodayIso()
@@ -54,8 +56,16 @@ export default function ShoppingListView() {
     [ingredients, prePrepItems, recipes, eatingSlots, weekPlan, dateOverrides, shoppingList, cookedLogs, todayIso, horizonDays]
   )
 
-  const urgentItems = analysis.shoppingItems.filter((i) => i.priority === 'urgent')
-  const topUpItems = analysis.shoppingItems.filter((i) => i.priority === 'top-up')
+  const q = search.trim().toLowerCase()
+  const urgentItems = analysis.shoppingItems.filter(
+    (i) => i.priority === 'urgent' && (!q || `${i.name} ${i.unit}`.toLowerCase().includes(q))
+  )
+  const topUpItems = analysis.shoppingItems.filter(
+    (i) => i.priority === 'top-up' && (!q || `${i.name} ${i.unit}`.toLowerCase().includes(q))
+  )
+  const filteredManualItems = (shoppingList?.manualItems ?? []).filter(
+    (m) => !q || `${m.name} ${m.unit}`.toLowerCase().includes(q)
+  )
   const checkedCount =
     analysis.shoppingItems.filter((i) => i.checked).length +
     (shoppingList?.manualItems ?? []).filter((m) => m.checked).length
@@ -133,6 +143,12 @@ export default function ShoppingListView() {
       )}
 
       {/* Urgent Wall-Clearing Items */}
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search shopping items…"
+        countLabel={`${urgentItems.length + topUpItems.length + filteredManualItems.length}/${analysis.shoppingItems.length + (shoppingList?.manualItems ?? []).length}`}
+      />
       <div className="bg-slate-900/40 border border-slate-800/80 rounded-3xl p-4 space-y-3">
         <div className="flex items-center justify-between border-b border-slate-800 pb-2">
           <h4 className="text-xs font-black uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
@@ -310,9 +326,9 @@ export default function ShoppingListView() {
           ))}
         </select>
 
-        {(shoppingList?.manualItems ?? []).length > 0 && (
+        {filteredManualItems.length > 0 && (
           <div className="space-y-1.5 pt-1">
-            {shoppingList.manualItems.map((m) => (
+            {filteredManualItems.map((m) => (
               <div
                 key={m.id}
                 className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-850"

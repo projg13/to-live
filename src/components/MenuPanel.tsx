@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useMenuStore, DEFAULT_EATING_SLOTS } from '../store/menuStore'
+import SearchBar from './SearchBar'
 import type {
   Ingredient,
   IngredientScaleMode,
@@ -927,8 +928,24 @@ function RecipesView() {
   const { recipes, ingredients, prePrepItems, eatingSlots, addRecipe, updateRecipe, deleteRecipe } = useMenuStore()
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  const [search, setSearch] = useState('')
 
   const activeSlots = getSortedEatingSlots(eatingSlots)
+  const q = search.trim().toLowerCase()
+  const filteredRecipes = q
+    ? recipes.filter((recipe) => {
+        const slotName = activeSlots.find((s) => s.id === recipe.mealGroup)?.name ?? ''
+        const ingNames = recipe.ingredients
+          .map((ref) => ingredients.find((i) => i.id === ref.ingredientId)?.name ?? '')
+          .join(' ')
+        const ppNames = recipe.prePrepItems
+          .map((ref) => prePrepItems.find((p) => p.id === ref.prePrepId)?.name ?? '')
+          .join(' ')
+        return `${recipe.title} ${recipe.mealGroup} ${slotName} ${recipe.notes ?? ''} ${ingNames} ${ppNames}`
+          .toLowerCase()
+          .includes(q)
+      })
+    : recipes
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
@@ -951,9 +968,16 @@ function RecipesView() {
         </button>
       </div>
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search recipes, ingredients, pre-prep, or meal slot…"
+        countLabel={`${filteredRecipes.length}/${recipes.length}`}
+      />
+
       {/* Recipe Cards List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {recipes.map((recipe) => {
+        {filteredRecipes.map((recipe) => {
           const slot = activeSlots.find((s) => s.id === recipe.mealGroup)
           return (
             <div key={recipe.id} className="bg-slate-900/40 border border-slate-800/80 p-4 rounded-3xl space-y-3 shadow-md flex flex-col justify-between">
@@ -1396,6 +1420,14 @@ function IngredientsView() {
   const { ingredients, addIngredient, updateIngredient, deleteIngredient } = useMenuStore()
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredIngredients = q
+    ? ingredients.filter((ing) =>
+        `${ing.name} ${ing.category} ${ing.unit} ${ing.notes ?? ''}`.toLowerCase().includes(q)
+      )
+    : ingredients
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
@@ -1417,8 +1449,15 @@ function IngredientsView() {
         </button>
       </div>
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search ingredients by name, category, unit, or note…"
+        countLabel={`${filteredIngredients.length}/${ingredients.length}`}
+      />
+
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-        {ingredients.map((ing) => (
+        {filteredIngredients.map((ing) => (
           <div key={ing.id} className="bg-slate-900/40 border border-slate-800/80 p-4 rounded-3xl space-y-3 shadow-md flex flex-col justify-between">
             <div className="space-y-2">
               {ing.imageUrl && (
@@ -1673,6 +1712,14 @@ function PrePrepView() {
   const { prePrepItems, addPrePrepItem, updatePrePrepItem, deletePrePrepItem } = useMenuStore()
   const [editingItem, setEditingItem] = useState<PrePrepItem | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredPrePrep = q
+    ? prePrepItems.filter((item) =>
+        `${item.name} ${item.unit} ${item.notes ?? ''}`.toLowerCase().includes(q)
+      )
+    : prePrepItems
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
@@ -1694,8 +1741,15 @@ function PrePrepView() {
         </button>
       </div>
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search pre-prep items…"
+        countLabel={`${filteredPrePrep.length}/${prePrepItems.length}`}
+      />
+
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-        {prePrepItems.map((item) => (
+        {filteredPrePrep.map((item) => (
           <div key={item.id} className="bg-purple-950/20 border border-purple-900/30 p-4 rounded-3xl space-y-3 shadow-md flex flex-col justify-between">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -1848,8 +1902,15 @@ function EatingSlotsView() {
   const { eatingSlots, addEatingSlot, updateEatingSlot, deleteEatingSlot } = useMenuStore()
   const [editingSlot, setEditingSlot] = useState<EatingSlot | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  const [search, setSearch] = useState('')
 
   const activeSlots = getSortedEatingSlots(eatingSlots)
+  const q = search.trim().toLowerCase()
+  const filteredSlots = q
+    ? activeSlots.filter((slot) =>
+        `${slot.name} ${slot.id} ${slot.scheduledTime ?? ''}`.toLowerCase().includes(q)
+      )
+    : activeSlots
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
@@ -1871,9 +1932,16 @@ function EatingSlotsView() {
         </button>
       </div>
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search eating slots…"
+        countLabel={`${filteredSlots.length}/${activeSlots.length}`}
+      />
+
       {/* Eating Slots Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-        {activeSlots.map((slot) => (
+        {filteredSlots.map((slot) => (
           <div key={slot.id} className="bg-slate-900/40 border border-slate-800/80 p-4 rounded-3xl space-y-3 shadow-md flex flex-col justify-between">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -2028,6 +2096,19 @@ function DayTemplatesView() {
   const { dayMenuTemplates, recipes, eatingSlots, applyTemplateToDay, deleteDayMenuTemplate } = useMenuStore()
   const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
   const activeSlots = getSortedEatingSlots(eatingSlots)
+  const [search, setSearch] = useState('')
+
+  const templates = dayMenuTemplates || []
+  const q = search.trim().toLowerCase()
+  const filteredTemplates = q
+    ? templates.filter((template) => {
+        const recipeTitles = activeSlots
+          .flatMap((slot) => getSlotRecipeIds(template.slots?.[slot.id]))
+          .map((rid) => recipes.find((r) => r.id === rid)?.title ?? '')
+          .join(' ')
+        return `${template.name} ${recipeTitles}`.toLowerCase().includes(q)
+      })
+    : templates
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200">
@@ -2040,8 +2121,15 @@ function DayTemplatesView() {
         </div>
       </div>
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search day menu templates or dishes…"
+        countLabel={`${filteredTemplates.length}/${templates.length}`}
+      />
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {(dayMenuTemplates || []).map((template) => {
+        {filteredTemplates.map((template) => {
           // Compute total template calories
           let templateCalories = 0
           activeSlots.forEach((slot) => {

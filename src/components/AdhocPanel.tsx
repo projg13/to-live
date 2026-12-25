@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useSchedulerStore } from '../store/schedulerStore'
 import { useTaskStore } from '../store/taskStore'
+import SearchBar from './SearchBar'
 
 const TrashIcon = () => (
   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -41,6 +42,7 @@ function AdhocPanel() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
 
   // New Adhoc Form state
   const [title, setTitle] = useState('')
@@ -65,8 +67,16 @@ function AdhocPanel() {
     setCreating(false)
   }
 
-  // Group by day
-  const tasksByDay = adhocTasks.reduce<Record<number, typeof adhocTasks>>((acc, task) => {
+  // Filter & group by day
+  const q = search.trim().toLowerCase()
+  const filteredAdhocTasks = q
+    ? adhocTasks.filter((task) => {
+        const dayLbl = dayLabels[task.day] ?? `Day ${task.day + 1}`
+        return `${task.title} ${dayLbl}`.toLowerCase().includes(q)
+      })
+    : adhocTasks
+
+  const tasksByDay = filteredAdhocTasks.reduce<Record<number, typeof adhocTasks>>((acc, task) => {
     if (!acc[task.day]) acc[task.day] = []
     acc[task.day].push(task)
     return acc
@@ -204,6 +214,15 @@ function AdhocPanel() {
             </button>
           </div>
         </div>
+      )}
+
+      {adhocTasks.length > 0 && (
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          placeholder="Search ad-hoc tasks or day…"
+          countLabel={`${filteredAdhocTasks.length}/${adhocTasks.length}`}
+        />
       )}
 
       {adhocTasks.length === 0 ? (

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useRotStore } from '../store/rotStore'
 import { useTaskStore } from '../store/taskStore'
+import SearchBar from './SearchBar'
 import type { RotEntry } from '../types/rot'
 import { formatTime } from '../types/anchor'
 
@@ -39,9 +40,23 @@ function RotPanel() {
   const { entries, addEntry, deleteEntry, getRotDays } = useRotStore()
   const { tasks } = useTaskStore()
   const [adding, setAdding] = useState(false)
+  const [search, setSearch] = useState('')
 
   const rot7 = getRotDays(7)
   const rot30 = getRotDays(30)
+
+  const q = search.trim().toLowerCase()
+  const filteredEntries = (q
+    ? entries.filter((entry) => {
+        const taskTitles = entry.suspendedTaskIds
+          .map((id) => tasks.find((t) => t.id === id)?.title ?? '')
+          .join(' ')
+        return `${entry.date} ${entry.note ?? ''} ${taskTitles}`.toLowerCase().includes(q)
+      })
+    : entries
+  )
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date))
 
   return (
     <div className="space-y-6">
@@ -85,11 +100,16 @@ function RotPanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search rot entries by date, note, or task…"
+        countLabel={`${filteredEntries.length}/${entries.length}`}
+      />
+
       {/* Log list */}
       <div className="space-y-2">
-        {entries
-          .sort((a, b) => b.date.localeCompare(a.date))
-          .map((entry) => (
+        {filteredEntries.map((entry) => (
             <div
               key={entry.id}
               className="flex justify-between items-center py-3.5 px-4 bg-slate-950/40 hover:bg-slate-900 rounded-2xl border border-slate-800/80 shadow-sm transition-all"

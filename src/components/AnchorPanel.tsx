@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useAnchorStore } from '../store/anchorStore'
 import { formatTime, toMinutes } from '../types/anchor'
+import SearchBar from './SearchBar'
 import type { Anchor, Slot, AnchorTemplate, AnchorTemplateEntry } from '../types/anchor'
 
 // Icons
@@ -103,10 +104,25 @@ function SimpleList({
 }) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredItems = q
+    ? items.filter((item) => item.name.toLowerCase().includes(q))
+    : items
 
   return (
     <div className="space-y-2">
-      {items.map((item) => (
+      {items.length > 0 && (
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          placeholder={`Search ${addLabel.replace(/^New\s+/i, '').toLowerCase()}s…`}
+          countLabel={`${filteredItems.length}/${items.length}`}
+          compact
+        />
+      )}
+      {filteredItems.map((item) => (
         <div
           key={item.id}
           className="flex justify-between items-center py-2.5 px-4 bg-slate-950/40 border border-slate-850 rounded-xl"
@@ -188,6 +204,21 @@ function TemplateSection({
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredTemplates = q
+    ? templates.filter((tpl) => {
+        const entryNames = tpl.entries
+          .map((e) => {
+            const a = anchors.find((x) => x.id === e.anchorId)?.name ?? ''
+            const s = slots.find((x) => x.id === e.slotId)?.name ?? ''
+            return `${a} ${s} ${formatTime(e.spikeTime)}`
+          })
+          .join(' ')
+        return `${tpl.name} ${entryNames}`.toLowerCase().includes(q)
+      })
+    : templates
 
   return (
     <div className="space-y-4">
@@ -214,8 +245,16 @@ function TemplateSection({
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search anchor templates, anchors, or slots…"
+        countLabel={`${filteredTemplates.length}/${templates.length}`}
+        compact
+      />
+
       <div className="space-y-2">
-        {templates.map((tpl) => {
+        {filteredTemplates.map((tpl) => {
           if (editing === tpl.id) {
             return (
               <div key={tpl.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4">

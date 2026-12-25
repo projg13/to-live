@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useObligationStore } from '../store/obligationStore'
 import { useTaskStore } from '../store/taskStore'
 import { useSchedulerStore } from '../store/schedulerStore'
+import SearchBar from './SearchBar'
 import { getObligationWeight } from '../types/obligation'
 import type { Obligation, ObligationTask, WeightBracket, ObligationRecurrence, MonthlyRecurrenceType, WeekOfMonthSelection, DayOfWeekSelection } from '../types/obligation'
 import { resolveObligationDeadline, getActiveBracket } from '../types/obligation'
@@ -40,6 +41,19 @@ function ObligationPanel() {
   const activeSimTime = debugTimeOverride ?? (new Date().getHours() * 60 + new Date().getMinutes())
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredObligations = q
+    ? obligations.filter((ob) => {
+        const taskTitles = ob.tasks
+          .map((t) => tasks.find((tt) => tt.id === t.taskId)?.title ?? '')
+          .join(' ')
+        return `${ob.name} ${ob.recurrence} ${ob.deadline ?? ''} ${taskTitles}`
+          .toLowerCase()
+          .includes(q)
+      })
+    : obligations
 
   useEffect(() => {
     purgeStaleDone(activeSimDate)
@@ -74,8 +88,15 @@ function ObligationPanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search obligations, deadlines, or tasks…"
+        countLabel={`${filteredObligations.length}/${obligations.length}`}
+      />
+
       <div className="space-y-2">
-        {obligations.map((ob) => {
+        {filteredObligations.map((ob) => {
           if (editing === ob.id) {
             return (
               <div key={ob.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4">

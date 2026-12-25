@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { usePlannerStore } from '../store/plannerStore'
 import { useAnchorStore } from '../store/anchorStore'
 import { useRoutineStore } from '../store/routineStore'
+import SearchBar from './SearchBar'
 import type { DayPlan } from '../types/planner'
 import { formatTime } from '../types/anchor'
 
@@ -42,6 +43,18 @@ function DayPlannerPanel() {
   const { routines } = useRoutineStore()
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredPlans = q
+    ? dayPlans.filter((plan) => {
+        const tplName = templates.find((t) => t.id === plan.templateId)?.name ?? ''
+        const rNames = plan.routineIds
+          .map((id) => routines.find((r) => r.id === id)?.name ?? '')
+          .join(' ')
+        return `${plan.name} ${tplName} ${rNames}`.toLowerCase().includes(q)
+      })
+    : dayPlans
 
   const weekDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
@@ -80,8 +93,15 @@ function DayPlannerPanel() {
           </div>
         )}
 
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          placeholder="Search day templates, anchor templates, or routines…"
+          countLabel={`${filteredPlans.length}/${dayPlans.length}`}
+        />
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {dayPlans.map((plan) => {
+          {filteredPlans.map((plan) => {
             if (editing === plan.id) {
               return (
                 <div key={plan.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4 md:col-span-2">

@@ -3,6 +3,7 @@ import { useRoutineStore } from '../store/routineStore'
 import { useBlockStore } from '../store/blockStore'
 import { useTaskStore } from '../store/taskStore'
 import { useAnchorStore } from '../store/anchorStore'
+import SearchBar from './SearchBar'
 import type { Routine, RoutineTaskConfig, RoutineBlockConfig } from '../types/routine'
 
 // Icons
@@ -36,6 +37,22 @@ function RoutinePanel() {
   const { anchors } = useAnchorStore()
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredRoutines = q
+    ? routines.filter((routine) => {
+        const blockNames = routine.blockConfigs
+          .map((bc) => blocks.find((bl) => bl.id === bc.blockId)?.name ?? '')
+          .join(' ')
+        const anchorNames = routine.blockConfigs
+          .map((bc) => anchors.find((an) => an.id === bc.anchorId)?.name ?? '')
+          .join(' ')
+        return `${routine.name} ${blockNames} ${anchorNames} ${routine.sequencerId ?? ''}`
+          .toLowerCase()
+          .includes(q)
+      })
+    : routines
 
   return (
     <div className="space-y-6 text-slate-100">
@@ -70,8 +87,15 @@ function RoutinePanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search routines, blocks, or anchors…"
+        countLabel={`${filteredRoutines.length}/${routines.length}`}
+      />
+
       <div className="space-y-2.5">
-        {routines.map((routine) => {
+        {filteredRoutines.map((routine) => {
           if (editing === routine.id) {
             return (
               <div key={routine.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-3 sm:p-4">
@@ -208,6 +232,7 @@ function RoutineEditor({
   const [autoWeightOnReorder, setAutoWeightOnReorder] = useState(true)
   const [enabled, setEnabled] = useState(initial?.enabled ?? true)
   const [sequencerId, setSequencerId] = useState(initial?.sequencerId ?? '')
+  const [taskSearch, setTaskSearch] = useState('')
 
   // Fetch all tasks across attached blocks, then sort by user-adjusted taskOrder (new tasks keep block invocation order)
   const fetchedRoutineTasks: {
@@ -630,11 +655,26 @@ function RoutineEditor({
           </div>
 
           <div className="space-y-2 sm:max-h-[600px] sm:overflow-y-auto sm:pr-1">
+            <SearchBar
+              value={taskSearch}
+              onChange={setTaskSearch}
+              placeholder="Filter routine tasks, blocks, or anchors…"
+              compact
+            />
             {orderedRoutineTasks.map((item, idx) => {
               const { taskId, blockName, anchorName, isBackground, requires } = item
               const task = tasks.find((t) => t.id === taskId)
               if (!task) return null
               const config = taskConfigs.find((tc) => tc.taskId === taskId)
+              const tq = taskSearch.trim().toLowerCase()
+              if (
+                tq &&
+                !`${config?.titleOverride ?? ''} ${task.title} ${blockName} ${anchorName}`
+                  .toLowerCase()
+                  .includes(tq)
+              ) {
+                return null
+              }
 
               const templateDur = task.durationMinutes || 30
               const effectiveDur = config?.durationMinutes ?? templateDur

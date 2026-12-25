@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useRulesStore } from '../store/rulesStore'
+import SearchBar from './SearchBar'
 import type { Rule, RuleCategory, RuleCategoryNode } from '../types/rules'
 import {
   UNCATEGORIZED_LABEL,
@@ -718,12 +719,12 @@ function RulesPanel() {
           </button>
         </div>
 
-        <input
-          type="text"
+        <SearchBar
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search rules or categories…"
-          className="text-xs px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 focus:ring-2 focus:ring-cyan-500/20 focus:outline-none flex-1 min-w-[160px]"
+          onChange={setSearch}
+          placeholder="Search rules, categories, or sources…"
+          countLabel={`${filteredRules.length}/${rules.length}`}
+          className="flex-1 min-w-[160px]"
         />
 
         <div className="inline-flex p-1 bg-slate-950 border border-slate-800 rounded-xl self-start">

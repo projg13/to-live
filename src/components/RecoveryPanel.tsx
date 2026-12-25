@@ -3,6 +3,7 @@ import { useRecoveryStore } from '../store/recoveryStore'
 import { useTaskStore } from '../store/taskStore'
 import { useBlockStore } from '../store/blockStore'
 import { useSchedulerStore } from '../store/schedulerStore'
+import SearchBar from './SearchBar'
 import type { RecoveryPlan, TriggerType, AutoTriggerCondition, TimeWeight } from '../types/recovery'
 
 // Icons
@@ -44,6 +45,22 @@ function RecoveryPanel() {
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [expandedPlan, setExpandedPlan] = useState<string | null>(null)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredPlans = q
+    ? plans.filter((plan) => {
+        const taskNames = plan.taskIds
+          .map((id) => tasks.find((t) => t.id === id)?.title ?? '')
+          .join(' ')
+        const blockNames = plan.blockIds
+          .map((id) => blocks.find((b) => b.id === id)?.name ?? '')
+          .join(' ')
+        return `${plan.name} ${plan.triggerType} ${taskNames} ${blockNames}`
+          .toLowerCase()
+          .includes(q)
+      })
+    : plans
 
   const today = scheduler.debugDateOverride ?? new Date().toISOString().split('T')[0]
 
@@ -76,8 +93,15 @@ function RecoveryPanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search recovery plans, tasks, or blocks…"
+        countLabel={`${filteredPlans.length}/${plans.length}`}
+      />
+
       <div className="space-y-2.5">
-        {plans.map((plan) => {
+        {filteredPlans.map((plan) => {
           if (editing === plan.id) {
             return (
               <div key={plan.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4">

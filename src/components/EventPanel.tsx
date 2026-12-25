@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { usePlannerStore } from '../store/plannerStore'
 import { useTaskStore } from '../store/taskStore'
+import SearchBar from './SearchBar'
 import type { CalendarEvent, EventTemplate } from '../types/planner'
 
 // Icons
@@ -63,6 +64,17 @@ function EventPanel() {
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [showTemplates, setShowTemplates] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredEvents = q
+    ? calendarEvents.filter((ev) => {
+        const taskTitles = ev.taskIds
+          .map((id) => tasks.find((t) => t.id === id)?.title ?? '')
+          .join(' ')
+        return `${ev.name} ${ev.date} ${ev.endDate ?? ''} ${taskTitles}`.toLowerCase().includes(q)
+      })
+    : calendarEvents
 
   return (
     <div className="space-y-6">
@@ -127,9 +139,16 @@ function EventPanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search events, dates, or tasks…"
+        countLabel={`${filteredEvents.length}/${calendarEvents.length}`}
+      />
+
       {/* Existing events */}
       <div className="space-y-2">
-        {calendarEvents.map((ev) => {
+        {filteredEvents.map((ev) => {
           if (editing === ev.id) {
             return (
               <div key={ev.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4">

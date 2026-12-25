@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useMenuStore } from '../../store/menuStore'
+import SearchBar from '../SearchBar'
 import {
   analyzeKitchenPlan,
   resolveEffectiveScalingRule,
@@ -38,6 +39,7 @@ export default function InventoryView() {
   } = useMenuStore()
 
   const [filter, setFilter] = useState<'all' | 'wall' | 'tight' | 'expiring'>('all')
+  const [search, setSearch] = useState('')
   const [draftWeights, setDraftWeights] = useState<Record<string, string>>({})
   const todayIso = getLocalTodayIso()
 
@@ -57,10 +59,12 @@ export default function InventoryView() {
     [ingredients, prePrepItems, recipes, eatingSlots, weekPlan, dateOverrides, shoppingList, cookedLogs, todayIso]
   )
 
+  const q = search.trim().toLowerCase()
   const filtered = analysis.ingredientRunways.filter((item) => {
-    if (filter === 'wall') return item.status === 'wall'
-    if (filter === 'tight') return item.status === 'tight'
-    if (filter === 'expiring') return item.surplusAlert !== null
+    if (filter === 'wall' && item.status !== 'wall') return false
+    if (filter === 'tight' && item.status !== 'tight') return false
+    if (filter === 'expiring' && item.surplusAlert === null) return false
+    if (q && !`${item.name} ${item.category} ${item.unit}`.toLowerCase().includes(q)) return false
     return true
   })
 
@@ -147,6 +151,12 @@ export default function InventoryView() {
       )}
 
       {/* Inventory Cards */}
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search inventory items by name or category…"
+        countLabel={`${filtered.length}/${analysis.ingredientRunways.length}`}
+      />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
         {filtered.map((item) => {
           const draft = draftWeights[item.ingredientId] ?? String(item.stockQuantity)

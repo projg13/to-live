@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTaskStore } from '../store/taskStore'
 import { useRoutineStore } from '../store/routineStore'
 import { useBlockStore } from '../store/blockStore'
+import SearchBar from './SearchBar'
 import type { Task, TaskLink, TaskAlterEgo, ContinuityRule } from '../types/task'
 
 // Icons
@@ -42,6 +43,22 @@ function TaskPanel() {
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [quickName, setQuickName] = useState('')
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredTasks = q
+    ? tasks.filter((task) => {
+        const blockNames = blocks
+          .filter((b) => b.entries.some((e) => e.taskId === task.id))
+          .map((b) => b.name)
+          .join(' ')
+        const routineNames = routines
+          .filter((r) => r.taskConfigs?.some((tc) => tc.taskId === task.id))
+          .map((r) => r.name)
+          .join(' ')
+        return `${task.title} ${blockNames} ${routineNames}`.toLowerCase().includes(q)
+      })
+    : tasks
 
   const handleQuickAdd = (e: React.FormEvent) => {
     e.preventDefault()
@@ -111,8 +128,15 @@ function TaskPanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search task templates, blocks, or routines…"
+        countLabel={`${filteredTasks.length}/${tasks.length}`}
+      />
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {tasks.map((task) => {
+        {filteredTasks.map((task) => {
           const usedInBlocks = blocks.filter((b) => b.entries.some((e) => e.taskId === task.id))
           const customizedInRoutines = routines.filter((r) =>
             r.taskConfigs?.some((tc) => tc.taskId === task.id)

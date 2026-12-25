@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useBlockStore } from '../store/blockStore'
 import { useTaskStore } from '../store/taskStore'
+import SearchBar from './SearchBar'
 import { type Block, type BlockEntry, validateBlockDag } from '../types/block'
 
 // Icons
@@ -42,8 +43,20 @@ const ArrowDownIcon = () => (
 
 function BlockPanel() {
   const { blocks, addBlock, updateBlock, deleteBlock } = useBlockStore()
+  const { tasks } = useTaskStore()
   const [editing, setEditing] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
+
+  const q = search.trim().toLowerCase()
+  const filteredBlocks = q
+    ? blocks.filter((block) => {
+        const memberTitles = block.entries
+          .map((e) => tasks.find((t) => t.id === e.taskId)?.title ?? '')
+          .join(' ')
+        return `${block.name} ${memberTitles}`.toLowerCase().includes(q)
+      })
+    : blocks
 
   return (
     <div className="space-y-6">
@@ -74,8 +87,15 @@ function BlockPanel() {
         </div>
       )}
 
+      <SearchBar
+        value={search}
+        onChange={setSearch}
+        placeholder="Search blocks or member tasks…"
+        countLabel={`${filteredBlocks.length}/${blocks.length}`}
+      />
+
       <div className="space-y-2">
-        {blocks.map((block) => {
+        {filteredBlocks.map((block) => {
           if (editing === block.id) {
             return (
               <div key={block.id} className="bg-slate-955 border border-slate-800 rounded-2xl p-4">

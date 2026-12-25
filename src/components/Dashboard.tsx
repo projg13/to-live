@@ -11,6 +11,7 @@ import { useSettingsStore } from '../store/settingsStore'
 import { formatTime } from '../types/anchor'
 import { fetchLiveQuote, type MotivationalQuote } from '../quotes'
 import { subscribeCloudSyncStatus, syncWithCloud, type CloudSyncStatus } from '../cloudSync'
+import SearchBar from './SearchBar'
 import type { AdhocTask, ScheduledItem } from '../types/scheduler'
 import type { ResolveContext } from '../store/schedulerStore'
 
@@ -103,6 +104,7 @@ function Dashboard() {
   const [offsetSign, setOffsetSign] = useState<'+' | '-'>('+')
   const [offsetValue, setOffsetValue] = useState('')
   const [customRecalcTime, setCustomRecalcTime] = useState('')
+  const [timelineSearch, setTimelineSearch] = useState('')
 
   const defaultHideDone = useSettingsStore((s) => s.defaultHideDone ?? true)
   const showDebug = scheduler.debugMode
@@ -258,6 +260,18 @@ function Dashboard() {
     const bW = b.type === 'task' ? (b.data.weight ?? 0) : 0
     return bW - aW
   })
+
+  const timelineQuery = timelineSearch.trim().toLowerCase()
+  const visibleTimelineItems = timelineQuery
+    ? timelineItems.filter((entry) => {
+        if (entry.type === 'anchor') {
+          return String(entry.data.name ?? '').toLowerCase().includes(timelineQuery)
+        }
+        return `${entry.data.title ?? ''} ${entry.data.sourceName ?? ''} ${entry.data.source ?? ''}`
+          .toLowerCase()
+          .includes(timelineQuery)
+      })
+    : timelineItems
 
   return (
     <div className="space-y-6">
@@ -610,14 +624,21 @@ function Dashboard() {
             </button>
           </div>
 
+          <SearchBar
+            value={timelineSearch}
+            onChange={setTimelineSearch}
+            placeholder="Search schedule tasks, sources, or anchors…"
+            countLabel={`${visibleTimelineItems.length}/${timelineItems.length}`}
+          />
+
           {/* Timeline: anchors + tasks interleaved */}
           <div className="relative pl-6 ml-4 border-l-2 border-dashed border-slate-800 space-y-6">
-            {timelineItems.length === 0 && (
+            {visibleTimelineItems.length === 0 && (
               <p className="text-sm italic text-slate-500 py-4 pl-2">
-                No items scheduled for today.
+                {timelineQuery ? 'No scheduled items match your search.' : 'No items scheduled for today.'}
               </p>
             )}
-            {timelineItems.map((entry, i) => {
+            {visibleTimelineItems.map((entry, i) => {
               if (entry.type === 'anchor') {
                 const anchor = entry.data as { id: string; name: string; spikeTime: number }
                 const conf = daySchedule.confirmedAnchors.find((c) => c.anchorId === anchor.id)
