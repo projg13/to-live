@@ -526,7 +526,7 @@ export function removeAdhocTask(slices: DomainSlices, input: { adhocId: string }
   }
 }
 
-function resolveScheduledTarget(
+export function resolveScheduledTarget(
   slices: DomainSlices,
   input: {
     instanceKey?: string
@@ -1005,14 +1005,165 @@ export function listScheduleOverview(slices: DomainSlices) {
     dayPlans: slices.planner.state.dayPlans,
     weekPlan: slices.planner.state.weekPlan,
     calendarEvents: slices.planner.state.calendarEvents,
+    eventTemplates: slices.planner.state.eventTemplates,
     obligations: slices.obligations.state.obligations,
+    obligationDoneTasks: slices.obligations.state.doneTasks,
     recoveryPlans: slices.recovery.state.plans,
+    rotEntries: slices.rot.state.entries,
     adhocTasks: slices.scheduler.state.adhocTasks,
     confirmedAnchors: slices.scheduler.state.confirmedAnchors,
     skippedTaskIds: slices.scheduler.state.skippedTaskIds,
+    postponedTasks: slices.scheduler.state.postponedTasks,
+    weightOffsets: slices.scheduler.state.weightOffsets,
     committedTasks: slices.scheduler.state.committedTasks,
     lastCommitTime: slices.scheduler.state.lastCommitTime,
     lastDoneAt: slices.scheduler.state.lastDoneAt,
+    debugDateOverride: slices.scheduler.state.debugDateOverride,
     debugTimeOverride: slices.scheduler.state.debugTimeOverride,
+  }
+}
+
+export function unconfirmAnchor(
+  slices: DomainSlices,
+  input: {
+    anchorId?: string
+    anchorName?: string
+    dayOffset?: number
+    all?: boolean
+  } = {}
+) {
+  if (input.all) {
+    const clearedCount = slices.scheduler.state.confirmedAnchors.length
+    slices.scheduler.state.confirmedAnchors = []
+    slices.scheduler.state.resolveVersion += 1
+    return {
+      clearedCount,
+      commitMessage: `clear all confirmed anchors (${clearedCount})`,
+    }
+  }
+
+  let anchor = input.anchorId
+    ? slices.anchors.state.anchors.find((a) => a.id === input.anchorId)
+    : undefined
+  if (!anchor && input.anchorName) {
+    const q = input.anchorName.trim().toLowerCase()
+    anchor =
+      slices.anchors.state.anchors.find((a) => a.name.toLowerCase() === q) ??
+      slices.anchors.state.anchors.find((a) => a.name.toLowerCase().includes(q))
+  }
+  if (!anchor) {
+    throw new Error(
+      `Provide anchorId/anchorName, or set all=true to clear confirmed anchors.`
+    )
+  }
+
+  const day = input.dayOffset ?? 0
+  const before = slices.scheduler.state.confirmedAnchors.length
+  slices.scheduler.state.confirmedAnchors = slices.scheduler.state.confirmedAnchors.filter(
+    (c) => !(c.anchorId === anchor!.id && c.day === day)
+  )
+  const removed = before - slices.scheduler.state.confirmedAnchors.length
+  slices.scheduler.state.resolveVersion += 1
+
+  return {
+    anchorId: anchor.id,
+    anchorName: anchor.name,
+    dayOffset: day,
+    removed,
+    commitMessage: `unconfirm anchor "${anchor.name}" for day ${day}`,
+  }
+}
+
+export function setWeightOffset(
+  slices: DomainSlices,
+  input: {
+    instanceKey?: string
+    taskTitle?: string
+    taskId?: string
+    offset: number | null
+    dayOffset?: number
+    timezone?: string
+  }
+) {
+  const { target, instanceKey } = resolveScheduledTarget(
+    slices,
+    input,
+    'adjust weight offset for a task'
+  )
+  const label = target?.title ?? instanceKey
+
+  if (input.offset === null || input.offset === 0) {
+    const { [instanceKey]: _removed, ...rest } = slices.scheduler.state.weightOffsets
+    slices.scheduler.state.weightOffsets = rest
+    slices.scheduler.state.resolveVersion += 1
+    return {
+      instanceKey,
+      title: label,
+      weightOffset: 0,
+      cleared: true,
+      commitMessage: `clear weight offset for "${label}"`,
+    }
+  }
+
+  slices.scheduler.state.weightOffsets = {
+    ...slices.scheduler.state.weightOffsets,
+    [instanceKey]: input.offset,
+  }
+  slices.scheduler.state.resolveVersion += 1
+  return {
+    instanceKey,
+    title: label,
+    weightOffset: input.offset,
+    cleared: false,
+    commitMessage: `set weight offset ${input.offset >= 0 ? '+' : ''}${input.offset} for "${label}"`,
+  }
+}
+
+export function setDebugDateOverride(
+  slices: DomainSlices,
+  input: { date: string | null }
+) {
+  if (input.date === null || input.date.trim() === '') {
+    slices.scheduler.state.debugDateOverride = null
+    slices.scheduler.state.resolveVersion += 1
+    return {
+      debugDateOverride: null,
+      commitMessage: 'clear debug date override',
+    }
+  }
+  const trimmed = input.date.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    throw new Error(`Invalid date "${input.date}" (expected YYYY-MM-DD)`)
+  }
+  slices.scheduler.state.debugDateOverride = trimmed
+  slices.scheduler.state.resolveVersion += 1
+  return {
+    debugDateOverride: trimmed,
+    commitMessage: `set debug date override to ${trimmed}`,
+  }
+}
+
+export function resetSchedule(
+  slices: DomainSlices,
+  input: { confirm: boolean }
+) {
+  if (!input.confirm) {
+    throw new Error('reset_schedule clears all active schedule runtime state; pass confirm=true to proceed.')
+  }
+  slices.scheduler.state.schedule = null
+  slices.scheduler.state.confirmedAnchors = []
+  slices.scheduler.state.adhocTasks = []
+  slices.scheduler.state.skippedTaskIds = []
+  slices.scheduler.state.doneTasks = []
+  slices.scheduler.state.doneItems = []
+  slices.scheduler.state.postponedTasks = []
+  slices.scheduler.state.weightOffsets = {}
+  slices.scheduler.state.committedTasks = {}
+  slices.scheduler.state.lastCommitTime = null
+  slices.scheduler.state.lastDoneAt = {}
+  slices.scheduler.state.resolveVersion += 1
+  return {
+    reset: true,
+    commitMessage: 'reset schedule runtime state',
   }
 }

@@ -11,6 +11,7 @@ import type { Anchor, AnchorTemplate, Slot } from '../src/types/anchor.ts'
 import type { CalendarEvent, DayPlan, EventTemplate, WeekPlan } from '../src/types/planner.ts'
 import type { Obligation } from '../src/types/obligation.ts'
 import type { RecoveryPlan } from '../src/types/recovery.ts'
+import type { RotEntry } from '../src/types/rot.ts'
 import type {
   AdhocTask,
   AnchorConfirmation,
@@ -37,6 +38,7 @@ export const STORE_KEYS = {
   planner: 'to-live-planner',
   obligations: 'to-live-obligations',
   recovery: 'to-live-recovery',
+  rot: 'to-live-rot',
   scheduler: 'to-live-scheduler',
   menu: 'to-live-menu',
 } as const
@@ -75,6 +77,10 @@ export interface RecoverySliceState {
   plans: RecoveryPlan[]
 }
 
+export interface RotSliceState {
+  entries: RotEntry[]
+}
+
 export interface SchedulerSliceState {
   schedule: WeekSchedule | null
   confirmedAnchors: AnchorConfirmation[]
@@ -101,6 +107,7 @@ export interface DomainSlices {
   planner: ZustandPersisted<PlannerSliceState>
   obligations: ZustandPersisted<ObligationsSliceState>
   recovery: ZustandPersisted<RecoverySliceState>
+  rot: ZustandPersisted<RotSliceState>
   scheduler: ZustandPersisted<SchedulerSliceState>
   menu: ZustandPersisted<MenuDataState>
 }
@@ -145,6 +152,12 @@ export function extractDomainSlices(envelope: LoadedStateEnvelope): DomainSlices
       { plans: [] },
       2
     ),
+    rot: readZustandSlice<RotSliceState>(
+      envelope,
+      STORE_KEYS.rot,
+      { entries: [] },
+      2
+    ),
     scheduler: readZustandSlice<SchedulerSliceState>(
       envelope,
       STORE_KEYS.scheduler,
@@ -182,6 +195,7 @@ export function persistDomainSlices(envelope: LoadedStateEnvelope, slices: Domai
   writeZustandSlice(envelope, STORE_KEYS.planner, slices.planner)
   writeZustandSlice(envelope, STORE_KEYS.obligations, slices.obligations)
   writeZustandSlice(envelope, STORE_KEYS.recovery, slices.recovery)
+  writeZustandSlice(envelope, STORE_KEYS.rot, slices.rot)
   writeZustandSlice(envelope, STORE_KEYS.scheduler, slices.scheduler)
   writeZustandSlice(envelope, STORE_KEYS.menu, slices.menu)
 }
@@ -380,6 +394,7 @@ export interface CreateTaskInput {
   durationMinutes?: number
   weight?: number
   minDurationMinutes?: number
+  parentId?: string
   links?: TaskLink[]
   weightCurve?: WeightPoint[]
   durationCurve?: WeightPoint[]
@@ -395,6 +410,9 @@ export function createTask(
 ): { task: Task; commitMessage: string } {
   const title = input.title.trim()
   if (!title) throw new Error('Task title cannot be empty')
+  if (input.parentId) {
+    assertTasksExist([input.parentId], slices)
+  }
 
   const links = input.links
   const weightCurve = input.weightCurve
@@ -426,6 +444,7 @@ export function createTask(
     ...(input.minDurationMinutes !== undefined
       ? { minDurationMinutes: input.minDurationMinutes }
       : {}),
+    ...(input.parentId ? { parentId: input.parentId } : {}),
     ...(links ? { links } : {}),
     ...(weightCurve ? { weightCurve } : {}),
     ...(durationCurve ? { durationCurve } : {}),
@@ -445,6 +464,7 @@ export interface UpdateTaskInput {
   durationMinutes?: number
   weight?: number
   minDurationMinutes?: number | null
+  parentId?: string | null
   links?: TaskLink[] | null
   weightCurve?: WeightPoint[] | null
   durationCurve?: WeightPoint[] | null
@@ -476,6 +496,26 @@ export function updateTask(
   if (input.weight !== undefined) next.weight = input.weight
   if (input.minDurationMinutes === null) delete next.minDurationMinutes
   else if (input.minDurationMinutes !== undefined) next.minDurationMinutes = input.minDurationMinutes
+
+  if (input.parentId === null) {
+    delete next.parentId
+  } else if (input.parentId !== undefined) {
+    if (input.parentId === input.taskId) {
+      throw new Error('Task cannot be its own parent')
+    }
+    assertTasksExist([input.parentId], slices)
+    // Walk ancestors to prevent parentId cycles
+    const seen = new Set<string>([input.taskId])
+    let cursor: string | undefined = input.parentId
+    while (cursor) {
+      if (seen.has(cursor)) {
+        throw new Error(`Circular parentId hierarchy detected involving "${input.taskId}"`)
+      }
+      seen.add(cursor)
+      cursor = slices.tasks.state.tasks.find((t) => t.id === cursor)?.parentId
+    }
+    next.parentId = input.parentId
+  }
 
   if (input.links === null) {
     delete next.links
@@ -579,6 +619,45 @@ export function deleteTask(
           : {}),
       }
     })
+
+    slices.obligations.state.obligations = slices.obligations.state.obligations.map((ob) => ({
+      ...ob,
+      tasks: ob.tasks
+        .filter((t) => t.taskId !== input.taskId)
+        .map((t, idx) => ({
+          ...t,
+          order: idx,
+          ...(t.dependsOn
+            ? { dependsOn: t.dependsOn.filter((id) => id !== input.taskId) }
+            : {}),
+        })),
+    }))
+
+    slices.recovery.state.plans = slices.recovery.state.plans.map((p) => {
+      const next: RecoveryPlan = {
+        ...p,
+        taskIds: p.taskIds.filter((id) => id !== input.taskId),
+      }
+      if (next.autoCondition?.taskId === input.taskId) {
+        delete next.autoCondition
+      }
+      return next
+    })
+
+    slices.planner.state.calendarEvents = slices.planner.state.calendarEvents.map((e) => ({
+      ...e,
+      taskIds: e.taskIds.filter((id) => id !== input.taskId),
+    }))
+
+    slices.planner.state.eventTemplates = slices.planner.state.eventTemplates.map((t) => ({
+      ...t,
+      taskIds: t.taskIds.filter((id) => id !== input.taskId),
+    }))
+
+    slices.rot.state.entries = slices.rot.state.entries.map((entry) => ({
+      ...entry,
+      suspendedTaskIds: entry.suspendedTaskIds.filter((id) => id !== input.taskId),
+    }))
   }
 
   return {
@@ -793,6 +872,18 @@ export function deleteBlock(
     slices.routines.state.routines = slices.routines.state.routines.map((r) => ({
       ...r,
       blockConfigs: r.blockConfigs.filter((bc) => bc.blockId !== input.blockId),
+    }))
+    slices.obligations.state.obligations = slices.obligations.state.obligations.map((ob) => {
+      if (!ob.blockIds) return ob
+      const nextBlockIds = ob.blockIds.filter((id) => id !== input.blockId)
+      const next = { ...ob }
+      if (nextBlockIds.length > 0) next.blockIds = nextBlockIds
+      else delete next.blockIds
+      return next
+    })
+    slices.recovery.state.plans = slices.recovery.state.plans.map((p) => ({
+      ...p,
+      blockIds: p.blockIds.filter((id) => id !== input.blockId),
     }))
     pruneRoutineTaskOrders(slices)
   }

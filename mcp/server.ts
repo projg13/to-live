@@ -45,12 +45,40 @@ import {
   markTaskDone,
   recalculateSchedule,
   removeAdhocTask,
+  resetSchedule,
+  setDebugDateOverride,
+  setWeightOffset,
   skipOrUnskipTask,
   triggerOrResolveRecovery,
   uncommitTask,
+  unconfirmAnchor,
   unmarkTaskDone,
   updateAdhocTask,
 } from './scheduleOps.ts'
+import {
+  clearObligationDone,
+  clearRecoveryDone,
+  createEvent,
+  createObligation,
+  createRecoveryPlan,
+  deleteEvent,
+  deleteObligation,
+  deleteRecoveryPlan,
+  listEvents,
+  listObligations,
+  listRecoveryPlans,
+  listRotEntries,
+  manageAnchor,
+  manageAnchorTemplate,
+  manageDayPlan,
+  manageEventTemplate,
+  manageRotEntry,
+  manageSlot,
+  setWeekPlan,
+  updateEvent,
+  updateObligation,
+  updateRecoveryPlan,
+} from './plannerOps.ts'
 import type { IngredientScalingRule } from '../src/types/menu.ts'
 import {
   deleteIngredient,
@@ -60,7 +88,9 @@ import {
   listEatingSlots,
   listIngredients,
   listRecipes,
+  manageDayMenuTemplates,
   manageEatingSlots,
+  managePrePrep,
   manageShoppingList,
   markMealCooked,
   setMealSlot,
@@ -114,6 +144,44 @@ const slotWeightPointSchema = z.object({
   offsetMinutes: z.number(),
   value: z.number(),
 })
+
+const obligationTaskSchema = z.object({
+  taskId: z.string().min(1),
+  order: z.number().int().nonnegative(),
+  dependsOn: z.array(z.string().min(1)).optional(),
+})
+
+const weightBracketSchema = z.object({
+  maxDaysRemaining: z.number().nonnegative(),
+  timeCurve: z.array(weightPointSchema),
+})
+
+const autoTriggerConditionSchema = z.object({
+  taskId: z.string().min(1),
+  consecutiveMisses: z.number().int().positive(),
+})
+
+const obligationRecurrenceSchema = z.enum([
+  'one-time',
+  'yearly',
+  'quarterly',
+  'custom',
+  'monthly',
+])
+
+const monthlyRecurrenceTypeSchema = z.enum(['specific-day', 'relative'])
+const weekOfMonthSchema = z.enum(['first', 'second', 'third', 'fourth', 'last'])
+const dayOfWeekSelectionSchema = z.enum([
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'weekday',
+  'weekend-day',
+])
 
 const routineTaskConfigSchema = z.object({
   taskId: z.string().min(1),
@@ -268,6 +336,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
         durationMinutes: z.number().positive().optional(),
         weight: z.number().optional(),
         minDurationMinutes: z.number().positive().optional(),
+        parentId: z.string().min(1).optional(),
         links: z.array(taskLinkSchema).optional(),
         weightCurve: z.array(weightPointSchema).optional(),
         durationCurve: z.array(weightPointSchema).optional(),
@@ -293,6 +362,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
         durationMinutes: z.number().positive().optional(),
         weight: z.number().optional(),
         minDurationMinutes: z.number().positive().nullable().optional(),
+        parentId: z.string().min(1).nullable().optional(),
         links: z.array(taskLinkSchema).nullable().optional(),
         weightCurve: z.array(weightPointSchema).nullable().optional(),
         durationCurve: z.array(weightPointSchema).nullable().optional(),
@@ -605,7 +675,7 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
     {
       title: 'List Schedule Overview',
       description:
-        'List day plans, week plan, calendar events, obligations, recovery plans, ad-hoc tasks, and anchor confirmations.',
+        'List day plans, week plan, calendar events, event templates, obligations, recovery plans, rot entries, ad-hoc tasks, anchor confirmations, weight offsets, and debug overrides.',
       inputSchema: {},
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
@@ -847,6 +917,482 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
     async (args) => runWrite((slices) => goToPin(slices, args))
+  )
+
+  server.registerTool(
+    'unconfirm_anchor',
+    {
+      title: 'Unconfirm Anchor Time',
+      description: 'Clear a manual anchor confirmation for a day (or clear all with all=true).',
+      inputSchema: {
+        anchorId: z.string().min(1).optional(),
+        anchorName: z.string().min(1).optional(),
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        all: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => unconfirmAnchor(slices, args))
+  )
+
+  server.registerTool(
+    'set_weight_offset',
+    {
+      title: 'Set Task Weight Offset',
+      description: 'Adjust or clear (offset=0 or null) the priority weight offset for a scheduled task instance.',
+      inputSchema: {
+        instanceKey: z.string().min(1).optional(),
+        taskTitle: z.string().min(1).optional(),
+        taskId: z.string().min(1).optional(),
+        offset: z.number().nullable(),
+        dayOffset: z.number().int().min(0).max(6).optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => setWeightOffset(slices, args))
+  )
+
+  server.registerTool(
+    'set_debug_date_override',
+    {
+      title: 'Set Debug Date Override',
+      description: 'Set a simulated ISO date override (YYYY-MM-DD) for schedule resolution, or pass null to return to today.',
+      inputSchema: {
+        date: z.string().nullable(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => setDebugDateOverride(slices, args))
+  )
+
+  server.registerTool(
+    'reset_schedule',
+    {
+      title: 'Reset Schedule Runtime State',
+      description: 'Clear active schedule runtime state (confirmed anchors, ad-hoc tasks, skipped/done/postponed tasks, weight offsets, committed pins, lastDoneAt). Requires confirm=true.',
+      inputSchema: {
+        confirm: z.boolean().describe('Must be true to execute reset'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => resetSchedule(slices, args))
+  )
+
+  // --- Anchors, Slots & Anchor Templates CRUD ---
+  server.registerTool(
+    'manage_anchor',
+    {
+      title: 'Manage Anchor',
+      description: 'Create, update, or delete an anchor (cascade cleans templates, routine bindings, and confirmations).',
+      inputSchema: {
+        action: z.enum(['upsert', 'delete']),
+        anchorId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageAnchor(slices, args))
+  )
+
+  server.registerTool(
+    'manage_slot',
+    {
+      title: 'Manage Slot',
+      description: 'Create, update, or delete a time slot (cascade cleans templates and routine slotWeights).',
+      inputSchema: {
+        action: z.enum(['upsert', 'delete']),
+        slotId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageSlot(slices, args))
+  )
+
+  server.registerTool(
+    'manage_anchor_template',
+    {
+      title: 'Manage Anchor Template',
+      description: 'Create, update, or delete an anchor template assigning spikeTime and slotId values to anchors.',
+      inputSchema: {
+        action: z.enum(['upsert', 'delete']),
+        templateId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        entries: z
+          .array(
+            z.object({
+              anchorId: z.string().min(1),
+              spikeTime: timeInputSchema,
+              slotId: z.string().optional(),
+            })
+          )
+          .optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageAnchorTemplate(slices, args))
+  )
+
+  // --- Calendar Events, Event Templates, Day Plans & Week Plan ---
+  server.registerTool(
+    'list_events',
+    {
+      title: 'List Calendar Events & Event Templates',
+      description: 'List calendar events (optionally filtered by date range or name) and reusable event templates.',
+      inputSchema: {
+        fromDate: z.string().optional().describe('Inclusive YYYY-MM-DD lower bound'),
+        toDate: z.string().optional().describe('Inclusive YYYY-MM-DD upper bound'),
+        search: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (args) => runRead((slices) => listEvents(slices, args))
+  )
+
+  server.registerTool(
+    'create_event',
+    {
+      title: 'Create Calendar Event',
+      description: 'Create a single-day or multi-day calendar event, optionally seeded from an event templateId, with routine suspension, weightOffset, event taskIds, and dayPlan overrides.',
+      inputSchema: {
+        name: z.string().min(1),
+        date: z.string().min(1).describe('Start date (YYYY-MM-DD)'),
+        endDate: z.string().optional().describe('Optional inclusive end date (YYYY-MM-DD)'),
+        templateId: z.string().min(1).optional(),
+        taskIds: z.array(z.string().min(1)).optional(),
+        suspendRegular: z.boolean().optional(),
+        weightOffset: z.number().optional(),
+        dayPlanOverride: z.string().min(1).optional(),
+        dayPlanOverrides: z.record(z.string(), z.string().min(1)).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => createEvent(slices, args))
+  )
+
+  server.registerTool(
+    'update_event',
+    {
+      title: 'Update Calendar Event',
+      description: 'Update fields on an existing calendar event. Pass null to clear optional fields.',
+      inputSchema: {
+        eventId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        date: z.string().min(1).optional(),
+        endDate: z.string().nullable().optional(),
+        taskIds: z.array(z.string().min(1)).optional(),
+        suspendRegular: z.boolean().optional(),
+        weightOffset: z.number().nullable().optional(),
+        dayPlanOverride: z.string().min(1).nullable().optional(),
+        dayPlanOverrides: z.record(z.string(), z.string().min(1)).nullable().optional(),
+        templateId: z.string().min(1).nullable().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => updateEvent(slices, args))
+  )
+
+  server.registerTool(
+    'delete_event',
+    {
+      title: 'Delete Calendar Event',
+      description: 'Delete a calendar event by ID or name.',
+      inputSchema: {
+        eventId: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => deleteEvent(slices, args))
+  )
+
+  server.registerTool(
+    'manage_event_template',
+    {
+      title: 'Manage Event Template',
+      description: 'Create, update, or delete reusable event templates for calendar events.',
+      inputSchema: {
+        action: z.enum(['upsert', 'delete']),
+        templateId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        suspendRegular: z.boolean().optional(),
+        weightOffset: z.number().nullable().optional(),
+        taskIds: z.array(z.string().min(1)).optional(),
+        dayPlanOverride: z.string().min(1).nullable().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageEventTemplate(slices, args))
+  )
+
+  server.registerTool(
+    'manage_day_plan',
+    {
+      title: 'Manage Day Plans',
+      description: 'List, create, update, or delete Day Plans linking an anchor templateId to routineIds.',
+      inputSchema: {
+        action: z.enum(['list', 'upsert', 'delete']),
+        dayPlanId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        templateId: z.string().optional(),
+        routineIds: z.array(z.string().min(1)).optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) =>
+      args.action === 'list'
+        ? runRead((slices) => manageDayPlan(slices, args))
+        : runWrite((slices) => {
+            const res = manageDayPlan(slices, args)
+            if (typeof res.commitMessage !== 'string') {
+              throw new Error('Unexpected missing commitMessage for manage_day_plan write')
+            }
+            return { ...res, commitMessage: res.commitMessage }
+          })
+  )
+
+  server.registerTool(
+    'set_week_plan',
+    {
+      title: 'Set Week Plan',
+      description: 'Assign day plans to weekdays (0=Sunday..6=Saturday), either one dayOfWeek or a batch days map. Pass null to clear a day.',
+      inputSchema: {
+        dayOfWeek: z.number().int().min(0).max(6).optional(),
+        dayPlanId: z.string().nullable().optional(),
+        days: z.record(z.string(), z.string().nullable()).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => setWeekPlan(slices, args))
+  )
+
+  // --- Obligations ---
+  server.registerTool(
+    'list_obligations',
+    {
+      title: 'List Obligations',
+      description: 'List obligations enriched with resolvedDeadline, daysRemaining, activeBracket, task/block names, and completion keys.',
+      inputSchema: {
+        enabledOnly: z.boolean().optional(),
+        search: z.string().optional(),
+        date: z.string().optional().describe('Optional YYYY-MM-DD reference date'),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (args) => runRead((slices) => listObligations(slices, args))
+  )
+
+  server.registerTool(
+    'create_obligation',
+    {
+      title: 'Create Obligation',
+      description: 'Create a one-time or recurring obligation with tasks, optional blockIds, deadline/startDate, recurrence settings, and urgency weightBrackets.',
+      inputSchema: {
+        name: z.string().min(1),
+        tasks: z.array(obligationTaskSchema).optional(),
+        blockIds: z.array(z.string().min(1)).optional(),
+        deadline: z.string().optional().describe('YYYY-MM-DD deadline date'),
+        startDate: z.string().optional().describe('YYYY-MM-DD activation start date'),
+        weightBrackets: z.array(weightBracketSchema).optional(),
+        recurrence: obligationRecurrenceSchema.optional(),
+        recurrenceMonth: z.number().int().min(0).max(11).optional(),
+        recurrenceDayOfMonth: z.number().int().min(1).max(31).optional(),
+        monthlyType: monthlyRecurrenceTypeSchema.optional(),
+        recurrenceWeekOfMonth: weekOfMonthSchema.optional(),
+        recurrenceDayOfWeek: dayOfWeekSelectionSchema.optional(),
+        enabled: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => createObligation(slices, args))
+  )
+
+  server.registerTool(
+    'update_obligation',
+    {
+      title: 'Update Obligation',
+      description: 'Update an existing obligation. Pass null to clear optional fields.',
+      inputSchema: {
+        obligationId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        tasks: z.array(obligationTaskSchema).optional(),
+        blockIds: z.array(z.string().min(1)).nullable().optional(),
+        deadline: z.string().nullable().optional(),
+        startDate: z.string().nullable().optional(),
+        weightBrackets: z.array(weightBracketSchema).optional(),
+        recurrence: obligationRecurrenceSchema.optional(),
+        recurrenceMonth: z.number().int().min(0).max(11).nullable().optional(),
+        recurrenceDayOfMonth: z.number().int().min(1).max(31).nullable().optional(),
+        monthlyType: monthlyRecurrenceTypeSchema.nullable().optional(),
+        recurrenceWeekOfMonth: weekOfMonthSchema.nullable().optional(),
+        recurrenceDayOfWeek: dayOfWeekSelectionSchema.nullable().optional(),
+        enabled: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => updateObligation(slices, args))
+  )
+
+  server.registerTool(
+    'delete_obligation',
+    {
+      title: 'Delete Obligation',
+      description: 'Delete an obligation by ID or name (and by default clear its done markers).',
+      inputSchema: {
+        obligationId: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => deleteObligation(slices, args))
+  )
+
+  server.registerTool(
+    'clear_obligation_done',
+    {
+      title: 'Clear Obligation Done Markers',
+      description: 'Clear done keys for a specific obligation (by ID or name) or all obligations (all=true).',
+      inputSchema: {
+        obligationId: z.string().min(1).optional(),
+        name: z.string().min(1).optional(),
+        all: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => clearObligationDone(slices, args))
+  )
+
+  // --- Recovery Plans CRUD ---
+  server.registerTool(
+    'list_recovery_plans',
+    {
+      title: 'List Recovery Plans',
+      description: 'List recovery plans with resolved task/block names and active done markers.',
+      inputSchema: {
+        triggeredOnly: z.boolean().optional(),
+        search: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (args) => runRead((slices) => listRecoveryPlans(slices, args))
+  )
+
+  server.registerTool(
+    'create_recovery_plan',
+    {
+      title: 'Create Recovery Plan',
+      description: 'Create a manual or auto-triggered recovery plan with escalating baseTimeCurve, growthRate, and saturationLimit.',
+      inputSchema: {
+        name: z.string().min(1),
+        taskIds: z.array(z.string().min(1)).optional(),
+        blockIds: z.array(z.string().min(1)).optional(),
+        triggerType: z.enum(['manual', 'auto']).optional(),
+        autoCondition: autoTriggerConditionSchema.optional(),
+        baseTimeCurve: z.array(weightPointSchema).optional(),
+        growthRate: z.number().nonnegative().optional(),
+        saturationLimit: z.number().positive().optional(),
+        triggered: z.boolean().optional(),
+        triggeredAt: z.string().optional().describe('YYYY-MM-DD triggered date'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => createRecoveryPlan(slices, args))
+  )
+
+  server.registerTool(
+    'update_recovery_plan',
+    {
+      title: 'Update Recovery Plan',
+      description: 'Update an existing recovery plan. Pass null to clear optional fields.',
+      inputSchema: {
+        planId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        taskIds: z.array(z.string().min(1)).optional(),
+        blockIds: z.array(z.string().min(1)).optional(),
+        triggerType: z.enum(['manual', 'auto']).optional(),
+        autoCondition: autoTriggerConditionSchema.nullable().optional(),
+        baseTimeCurve: z.array(weightPointSchema).optional(),
+        growthRate: z.number().nonnegative().optional(),
+        saturationLimit: z.number().positive().optional(),
+        triggered: z.boolean().optional(),
+        triggeredAt: z.string().nullable().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => updateRecoveryPlan(slices, args))
+  )
+
+  server.registerTool(
+    'delete_recovery_plan',
+    {
+      title: 'Delete Recovery Plan',
+      description: 'Delete a recovery plan by ID or name (and by default clear its done markers).',
+      inputSchema: {
+        planId: z.string().min(1).optional(),
+        planName: z.string().min(1).optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => deleteRecoveryPlan(slices, args))
+  )
+
+  server.registerTool(
+    'clear_recovery_done',
+    {
+      title: 'Clear Recovery Done Markers',
+      description: 'Clear done keys for a specific recovery plan (by ID or name) or all recovery plans (all=true).',
+      inputSchema: {
+        planId: z.string().min(1).optional(),
+        planName: z.string().min(1).optional(),
+        all: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => clearRecoveryDone(slices, args))
+  )
+
+  // --- Rot Track ---
+  server.registerTool(
+    'list_rot_entries',
+    {
+      title: 'List Rot Entries',
+      description: 'List rot track entries (optional lastNDays or ISO date range filter) with suspended task titles.',
+      inputSchema: {
+        lastNDays: z.number().positive().optional(),
+        fromDate: z.string().optional(),
+        toDate: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (args) => runRead((slices) => listRotEntries(slices, args))
+  )
+
+  server.registerTool(
+    'manage_rot_entry',
+    {
+      title: 'Manage Rot Entry',
+      description: 'Add, update, or delete a rot track entry recording date, optional partial time window, suspended tasks, and notes.',
+      inputSchema: {
+        action: z.enum(['add', 'update', 'delete']),
+        entryId: z.string().min(1).optional(),
+        date: z.string().optional().describe('YYYY-MM-DD (defaults to today on add)'),
+        startTime: timeInputSchema.nullable().optional(),
+        endTime: timeInputSchema.nullable().optional(),
+        suspendedTaskIds: z.array(z.string().min(1)).optional(),
+        note: z.string().nullable().optional(),
+        timezone: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageRotEntry(slices, args))
   )
 
   // --- Kitchen, Recipes, Pantry Inventory & Shopping List Tools ---
@@ -1141,6 +1687,60 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
     async (args) => runWrite((slices) => manageShoppingList(slices, args))
+  )
+
+  server.registerTool(
+    'manage_pre_prep',
+    {
+      title: 'Manage Pre-Prep Items',
+      description: 'List, create, update, or delete kitchen pre-prep items (cascade removes deleted item references from recipes).',
+      inputSchema: {
+        action: z.enum(['list', 'upsert', 'delete']),
+        prePrepId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        unit: z.string().optional(),
+        stockQuantity: z.number().nonnegative().nullable().optional(),
+        shelfLifeDays: z.number().int().positive().nullable().optional(),
+        notes: z.string().nullable().optional(),
+        cascade: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) =>
+      args.action === 'list'
+        ? runRead((slices) => managePrePrep(slices, args))
+        : runWrite((slices) => {
+            const res = managePrePrep(slices, args)
+            if (typeof res.commitMessage !== 'string') {
+              throw new Error('Unexpected missing commitMessage for manage_pre_prep write')
+            }
+            return { ...res, commitMessage: res.commitMessage }
+          })
+  )
+
+  server.registerTool(
+    'manage_day_menu_templates',
+    {
+      title: 'Manage Day Menu Templates',
+      description: 'List reusable day menu templates, save a weekday plan as a template, apply a template to a weekday (0=Mon..6=Sun), or delete a template.',
+      inputSchema: {
+        action: z.enum(['list', 'save_from_day', 'apply_to_day', 'delete']),
+        dayIndex: z.number().int().min(0).max(6).optional().describe('0=Mon..6=Sun'),
+        templateId: z.string().min(1).optional(),
+        name: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) =>
+      args.action === 'list'
+        ? runRead((slices) => manageDayMenuTemplates(slices, args))
+        : runWrite((slices) => {
+            const res = manageDayMenuTemplates(slices, args)
+            if (typeof res.commitMessage !== 'string') {
+              throw new Error('Unexpected missing commitMessage for manage_day_menu_templates write')
+            }
+            return { ...res, commitMessage: res.commitMessage }
+          })
   )
 
   return server

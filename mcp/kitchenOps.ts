@@ -1,14 +1,17 @@
 import crypto from 'node:crypto'
 import type {
+  DayMealSlot,
+  DayMenuTemplate,
   DaySlotDish,
   EatingSlot,
   Ingredient,
   IngredientScalingRule,
+  PrePrepItem,
   Recipe,
   RecipeIngredient,
   RecipePrePrep,
 } from '../src/types/menu.ts'
-import { getSlotDishes } from '../src/types/menu.ts'
+import { getSlotDishes, getSlotRecipeIds } from '../src/types/menu.ts'
 import {
   addDaysIso,
   analyzeKitchenPlan,
@@ -903,5 +906,225 @@ export function manageShoppingList(
   return {
     restocked: restock.restocked,
     commitMessage: `apply ${restock.restocked.length} purchased shopping items to inventory`,
+  }
+}
+
+export function managePrePrep(
+  slices: DomainSlices,
+  input: {
+    action: 'list' | 'upsert' | 'delete'
+    prePrepId?: string
+    name?: string
+    unit?: string
+    stockQuantity?: number | null
+    shelfLifeDays?: number | null
+    notes?: string | null
+    cascade?: boolean
+  }
+) {
+  const menu = slices.menu.state
+  if (input.action === 'list') {
+    return {
+      prePrepItems: menu.prePrepItems,
+    }
+  }
+
+  if (input.action === 'delete') {
+    let existing = input.prePrepId
+      ? menu.prePrepItems.find((p) => p.id === input.prePrepId)
+      : undefined
+    if (!existing && input.name) {
+      const q = input.name.trim().toLowerCase()
+      existing =
+        menu.prePrepItems.find((p) => p.name.toLowerCase() === q) ??
+        menu.prePrepItems.find((p) => p.name.toLowerCase().includes(q))
+    }
+    if (!existing) {
+      throw new Error(`Pre-prep item not found: "${input.prePrepId ?? input.name ?? ''}"`)
+    }
+    const cascade = input.cascade !== false
+    menu.prePrepItems = menu.prePrepItems.filter((p) => p.id !== existing!.id)
+    if (cascade) {
+      menu.recipes = menu.recipes.map((r) => ({
+        ...r,
+        prePrepItems: r.prePrepItems.filter((pp) => pp.prePrepId !== existing!.id),
+      }))
+    }
+    return {
+      deletedPrePrepId: existing.id,
+      name: existing.name,
+      cleanedReferences: cascade,
+      commitMessage: `delete pre-prep item "${existing.name}"`,
+    }
+  }
+
+  const existing = input.prePrepId
+    ? menu.prePrepItems.find((p) => p.id === input.prePrepId)
+    : undefined
+
+  if (existing) {
+    const next: PrePrepItem = { ...existing }
+    if (input.name !== undefined) {
+      const trimmed = input.name.trim()
+      if (!trimmed) throw new Error('Pre-prep item name cannot be empty')
+      next.name = trimmed
+    }
+    if (input.unit !== undefined) {
+      const trimmedUnit = input.unit.trim()
+      if (!trimmedUnit) throw new Error('Pre-prep unit cannot be empty')
+      next.unit = trimmedUnit
+    }
+    if (input.stockQuantity === null) delete next.stockQuantity
+    else if (input.stockQuantity !== undefined) {
+      next.stockQuantity = roundQty(input.stockQuantity)
+      next.lastWeighedAt = new Date().toISOString()
+    }
+    if (input.shelfLifeDays === null) delete next.shelfLifeDays
+    else if (input.shelfLifeDays !== undefined) next.shelfLifeDays = input.shelfLifeDays
+    if (input.notes === null) delete next.notes
+    else if (input.notes !== undefined) next.notes = input.notes.trim() || undefined
+
+    menu.prePrepItems = menu.prePrepItems.map((p) => (p.id === existing.id ? next : p))
+    return {
+      prePrepItem: next,
+      created: false,
+      commitMessage: `update pre-prep item "${next.name}"`,
+    }
+  }
+
+  const name = input.name?.trim()
+  if (!name) throw new Error('Pre-prep item name is required')
+  const created: PrePrepItem = {
+    id: input.prePrepId?.trim() || `pp-${crypto.randomUUID().slice(0, 8)}`,
+    name,
+    unit: input.unit?.trim() || 'g',
+    ...(input.stockQuantity !== null && input.stockQuantity !== undefined
+      ? { stockQuantity: roundQty(input.stockQuantity), lastWeighedAt: new Date().toISOString() }
+      : {}),
+    ...(input.shelfLifeDays !== null && input.shelfLifeDays !== undefined
+      ? { shelfLifeDays: input.shelfLifeDays }
+      : {}),
+    ...(input.notes?.trim() ? { notes: input.notes.trim() } : {}),
+  }
+  menu.prePrepItems = [...menu.prePrepItems, created]
+  return {
+    prePrepItem: created,
+    created: true,
+    commitMessage: `create pre-prep item "${created.name}"`,
+  }
+}
+
+export function manageDayMenuTemplates(
+  slices: DomainSlices,
+  input: {
+    action: 'list' | 'save_from_day' | 'apply_to_day' | 'delete'
+    dayIndex?: number
+    templateId?: string
+    name?: string
+  }
+) {
+  const menu = slices.menu.state
+  if (input.action === 'list') {
+    return {
+      dayMenuTemplates: menu.dayMenuTemplates,
+    }
+  }
+
+  if (input.action === 'delete') {
+    let existing = input.templateId
+      ? menu.dayMenuTemplates.find((t) => t.id === input.templateId)
+      : undefined
+    if (!existing && input.name) {
+      const q = input.name.trim().toLowerCase()
+      existing =
+        menu.dayMenuTemplates.find((t) => t.name.toLowerCase() === q) ??
+        menu.dayMenuTemplates.find((t) => t.name.toLowerCase().includes(q))
+    }
+    if (!existing) {
+      throw new Error(`Day menu template not found: "${input.templateId ?? input.name ?? ''}"`)
+    }
+    menu.dayMenuTemplates = menu.dayMenuTemplates.filter((t) => t.id !== existing!.id)
+    return {
+      deletedTemplateId: existing.id,
+      name: existing.name,
+      commitMessage: `delete day menu template "${existing.name}"`,
+    }
+  }
+
+  if (input.dayIndex === undefined || !Number.isInteger(input.dayIndex) || input.dayIndex < 0 || input.dayIndex > 6) {
+    throw new Error('Provide dayIndex (0=Monday..6=Sunday)')
+  }
+
+  const cloneSlots = (sourceSlots: Record<string, DayMealSlot>): Record<string, DayMealSlot> => {
+    const out: Record<string, DayMealSlot> = {}
+    for (const [slotId, slot] of Object.entries(sourceSlots)) {
+      const rIds = getSlotRecipeIds(slot)
+      out[slotId] = {
+        ...(rIds[0] !== undefined ? { recipeId: rIds[0] } : {}),
+        recipeIds: [...rIds],
+        ...(slot?.dishes ? { dishes: structuredClone(slot.dishes) } : {}),
+        ...(slot?.peopleCount !== undefined ? { peopleCount: slot.peopleCount } : {}),
+        ...(slot?.scaleFactorOverride !== undefined
+          ? { scaleFactorOverride: slot.scaleFactorOverride }
+          : {}),
+        ...(slot?.customName !== undefined ? { customName: slot.customName } : {}),
+      }
+    }
+    return out
+  }
+
+  if (input.action === 'save_from_day') {
+    const dayPlan = menu.weekPlan[input.dayIndex]
+    if (!dayPlan) throw new Error(`No week plan found for dayIndex ${input.dayIndex}`)
+    const name = input.name?.trim()
+    if (!name) throw new Error('Template name is required for save_from_day')
+    const template: DayMenuTemplate = {
+      id: input.templateId?.trim() || crypto.randomUUID(),
+      name,
+      slots: cloneSlots(dayPlan.slots ?? {}),
+    }
+    menu.dayMenuTemplates = [...menu.dayMenuTemplates, template]
+    return {
+      template,
+      commitMessage: `save day menu template "${template.name}" from ${dayPlan.dayName}`,
+    }
+  }
+
+  let template = input.templateId
+    ? menu.dayMenuTemplates.find((t) => t.id === input.templateId)
+    : undefined
+  if (!template && input.name) {
+    const q = input.name.trim().toLowerCase()
+    template =
+      menu.dayMenuTemplates.find((t) => t.name.toLowerCase() === q) ??
+      menu.dayMenuTemplates.find((t) => t.name.toLowerCase().includes(q))
+  }
+  if (!template) {
+    throw new Error(`Day menu template not found: "${input.templateId ?? input.name ?? ''}"`)
+  }
+
+  const currentDay = menu.weekPlan[input.dayIndex] ?? {
+    dayIndex: input.dayIndex,
+    dayName: MENU_DAY_NAMES[input.dayIndex] ?? `Day ${input.dayIndex + 1}`,
+    slots: {},
+  }
+  const appliedSlots = cloneSlots(template.slots)
+  menu.weekPlan = {
+    ...menu.weekPlan,
+    [input.dayIndex]: {
+      ...currentDay,
+      slots: appliedSlots,
+      breakfast: appliedSlots['breakfast'],
+      lunch: appliedSlots['lunch'],
+      dinner: appliedSlots['dinner'],
+      snack: appliedSlots['snack'],
+    },
+  }
+  return {
+    dayIndex: input.dayIndex,
+    dayName: currentDay.dayName,
+    templateId: template.id,
+    templateName: template.name,
+    commitMessage: `apply day menu template "${template.name}" to ${currentDay.dayName}`,
   }
 }

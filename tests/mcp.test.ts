@@ -199,7 +199,16 @@ test('MCP protocol server handles AppSnapshot format end-to-end', async () => {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
 
       const { tools } = await client.listTools()
-      assert.equal(tools.length, 49)
+      assert.equal(tools.length, 77)
+      assert.ok(tools.some((t) => t.name === 'list_events'))
+      assert.ok(tools.some((t) => t.name === 'create_event'))
+      assert.ok(tools.some((t) => t.name === 'list_obligations'))
+      assert.ok(tools.some((t) => t.name === 'create_obligation'))
+      assert.ok(tools.some((t) => t.name === 'create_recovery_plan'))
+      assert.ok(tools.some((t) => t.name === 'manage_rot_entry'))
+      assert.ok(tools.some((t) => t.name === 'manage_anchor'))
+      assert.ok(tools.some((t) => t.name === 'manage_pre_prep'))
+      assert.ok(tools.some((t) => t.name === 'manage_day_menu_templates'))
       assert.ok(tools.some((t) => t.name === 'reorder_routine_tasks'))
       assert.ok(tools.some((t) => t.name === 'get_schedule'))
       assert.ok(tools.some((t) => t.name === 'confirm_anchor'))
@@ -838,7 +847,7 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         await listToolsRes.text(),
         listToolsRes.headers.get('content-type')
       ) as { result: { tools: Array<{ name: string }> } }
-      assert.equal(listJson.result.tools.length, 49)
+      assert.equal(listJson.result.tools.length, 77)
 
       const createTaskRes = await fetch(`${publicUrl}/mcp`, {
         method: 'POST',
@@ -944,6 +953,305 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
       assert.match(persistedAfterSync['to-live-settings'], /must-stay-private/)
     } finally {
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())))
+    }
+  })
+})
+
+test('MCP tools cover anchors/slots/templates, events, day/week plans, obligations, recovery CRUD, rot track, scheduler extras, parentId cascades, and kitchen pre-prep/templates', async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, 'full-domain-state.json')
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        'to-live-settings': JSON.stringify({ state: { githubToken: 'keep-private' } }),
+      }),
+      'utf8'
+    )
+
+    const prevStateFile = process.env.TO_LIVE_STATE_FILE
+    process.env.TO_LIVE_STATE_FILE = filePath
+
+    const server = createToLiveMcpServer()
+    const client = new Client({ name: 'full-domain-test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+
+    const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, undefined, `Expected ${name} to succeed, got: ${JSON.stringify(res)}`)
+      return JSON.parse((res.content as { text: string }[])[0].text)
+    }
+
+    const callToolErr = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, true, `Expected ${name} to fail, got: ${JSON.stringify(res)}`)
+    }
+
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+      // 1. Anchors, slots & templates
+      const wake = await callTool('manage_anchor', { action: 'upsert', name: 'Wake' })
+      const workEnd = await callTool('manage_anchor', { action: 'upsert', name: 'Work End' })
+      const morningSlot = await callTool('manage_slot', { action: 'upsert', name: 'Morning' })
+      const tpl = await callTool('manage_anchor_template', {
+        action: 'upsert',
+        name: 'Standard',
+        entries: [
+          { anchorId: wake.anchor.id, spikeTime: '07:00', slotId: morningSlot.slot.id },
+          { anchorId: workEnd.anchor.id, spikeTime: '18:00', slotId: morningSlot.slot.id },
+        ],
+      })
+      assert.equal(tpl.template.entries.length, 2)
+      assert.equal(tpl.template.entries[0].spikeTime, 420)
+
+      // 2. Tasks with parentId & cycle check, blocks & routines
+      const parentTask = await callTool('create_task', {
+        title: 'Pack Bag',
+        durationMinutes: 20,
+        weight: 200,
+      })
+      const childTask = await callTool('create_task', {
+        title: 'Flight Check-in',
+        durationMinutes: 15,
+        weight: 300,
+        parentId: parentTask.task.id,
+      })
+      assert.equal(childTask.task.parentId, parentTask.task.id)
+      await callToolErr('update_task', {
+        taskId: parentTask.task.id,
+        parentId: childTask.task.id,
+      })
+
+      const block = await callTool('create_block', {
+        name: 'Travel Block',
+        entries: [{ taskId: parentTask.task.id, order: 0 }],
+      })
+      const routine = await callTool('create_routine', {
+        name: 'Morning Routine',
+        baseWeight: 100,
+        blockConfigs: [{ blockId: block.block.id, anchorId: wake.anchor.id }],
+        enabled: true,
+      })
+
+      // 3. Day Plans & Week Plan
+      const dayPlan = await callTool('manage_day_plan', {
+        action: 'upsert',
+        name: 'Workday',
+        templateId: tpl.template.id,
+        routineIds: [routine.routine.id],
+      })
+      const holidayPlan = await callTool('manage_day_plan', {
+        action: 'upsert',
+        name: 'Trip Day',
+        templateId: tpl.template.id,
+        routineIds: [],
+      })
+      await callTool('set_week_plan', {
+        days: { '1': dayPlan.dayPlan.id, '2': dayPlan.dayPlan.id },
+      })
+      const listedPlans = await callTool('manage_day_plan', { action: 'list' })
+      assert.equal(listedPlans.data.dayPlans.length, 2)
+      assert.equal(listedPlans.data.weekPlan['1'].dayPlanId, dayPlan.dayPlan.id)
+
+      // 4. Event Templates & Calendar Events (multi-day + dayPlanOverrides)
+      const evTpl = await callTool('manage_event_template', {
+        action: 'upsert',
+        name: 'Conference',
+        suspendRegular: true,
+        weightOffset: 50,
+        taskIds: [childTask.task.id],
+        dayPlanOverride: holidayPlan.dayPlan.id,
+      })
+      const event = await callTool('create_event', {
+        name: 'Chennai Summit',
+        date: '2026-12-28',
+        endDate: '2026-12-30',
+        templateId: evTpl.eventTemplate.id,
+        dayPlanOverrides: { '2026-12-29': dayPlan.dayPlan.id },
+      })
+      assert.equal(event.event.suspendRegular, true)
+      assert.equal(event.event.taskIds.length, 1)
+      await callTool('update_event', {
+        eventId: event.event.id,
+        weightOffset: null,
+        endDate: '2026-12-29',
+      })
+      const eventsList = await callTool('list_events', {
+        fromDate: '2026-12-28',
+        toDate: '2026-12-31',
+      })
+      assert.equal(eventsList.data.events.length, 1)
+      assert.equal(eventsList.data.events[0].weightOffset, undefined)
+      assert.equal(eventsList.data.eventTemplates.length, 1)
+
+      // Invalid calendar date rejected
+      await callToolErr('create_event', { name: 'Bad Date', date: '2026-02-30' })
+
+      // 5. Obligations CRUD + resolved deadline + bracket + clear_obligation_done
+      const ob = await callTool('create_obligation', {
+        name: 'Pay Rent',
+        tasks: [{ taskId: parentTask.task.id, order: 0 }],
+        blockIds: [block.block.id],
+        recurrence: 'monthly',
+        monthlyType: 'specific-day',
+        recurrenceDayOfMonth: 5,
+        weightBrackets: [
+          { maxDaysRemaining: 3, timeCurve: [{ time: 540, value: 900 }, { time: 1200, value: 1200 }] },
+          { maxDaysRemaining: 30, timeCurve: [{ time: 540, value: 200 }, { time: 1200, value: 300 }] },
+        ],
+        enabled: true,
+      })
+      await callTool('update_obligation', {
+        obligationId: ob.obligation.id,
+        enabled: false,
+      })
+      await callTool('update_obligation', {
+        obligationId: ob.obligation.id,
+        enabled: true,
+      })
+      const obs = await callTool('list_obligations', { date: '2026-12-03', enabledOnly: true })
+      assert.equal(obs.data.obligations.length, 1)
+      assert.equal(obs.data.obligations[0].resolvedDeadline, '2026-12-05')
+      assert.equal(obs.data.obligations[0].daysRemaining, 2)
+      assert.equal(obs.data.obligations[0].activeBracket.maxDaysRemaining, 3)
+      await callTool('clear_obligation_done', { obligationId: ob.obligation.id })
+
+      // 6. Recovery Plans CRUD + clear_recovery_done
+      const rec = await callTool('create_recovery_plan', {
+        name: 'Big Laundry',
+        taskIds: [parentTask.task.id],
+        blockIds: [block.block.id],
+        triggerType: 'auto',
+        autoCondition: { taskId: parentTask.task.id, consecutiveMisses: 2 },
+        baseTimeCurve: [{ time: 600, value: 300 }, { time: 1200, value: 600 }],
+        growthRate: 0.5,
+        saturationLimit: 1200,
+        triggered: true,
+        triggeredAt: '2026-12-25',
+      })
+      await callTool('update_recovery_plan', {
+        planId: rec.recoveryPlan.id,
+        growthRate: 0.75,
+      })
+      const recs = await callTool('list_recovery_plans', { triggeredOnly: true })
+      assert.equal(recs.data.recoveryPlans.length, 1)
+      assert.equal(recs.data.recoveryPlans[0].growthRate, 0.75)
+      await callTool('clear_recovery_done', { planId: rec.recoveryPlan.id })
+
+      // 7. Rot Track CRUD
+      const rot = await callTool('manage_rot_entry', {
+        action: 'add',
+        date: '2026-12-24',
+        startTime: '14:00',
+        endTime: '17:00',
+        suspendedTaskIds: [parentTask.task.id],
+        note: 'Afternoon crash',
+      })
+      await callTool('manage_rot_entry', {
+        action: 'update',
+        entryId: rot.entry.id,
+        note: 'Updated note',
+      })
+      const rotList = await callTool('list_rot_entries', { fromDate: '2026-12-01' })
+      assert.equal(rotList.data.count, 1)
+      assert.equal(rotList.data.entries[0].note, 'Updated note')
+      assert.equal(rotList.data.entries[0].suspendedTaskTitles[0].title, 'Pack Bag')
+
+      // 8. Scheduler extras: debug date override, confirm/unconfirm anchor, set_weight_offset, reset guard
+      await callTool('set_debug_date_override', { date: '2026-12-28' })
+      const overview = await callTool('list_schedule_overview')
+      assert.equal(overview.data.debugDateOverride, '2026-12-28')
+      assert.equal(overview.data.eventTemplates.length, 1)
+      assert.equal(overview.data.rotEntries.length, 1)
+
+      await callTool('confirm_anchor', { anchorId: wake.anchor.id, actualTime: '08:00' })
+      const unconf = await callTool('unconfirm_anchor', { anchorId: wake.anchor.id, dayOffset: 0 })
+      assert.equal(unconf.removed, 1)
+
+      const sched = await callTool('get_schedule', { dayOffset: 0, date: '2026-12-28' })
+      const evItem = sched.data.days[0].items.find((i: { taskId: string }) => i.taskId === childTask.task.id)
+      assert.ok(evItem, 'Event task should appear on event day 2026-12-28')
+      const wSet = await callTool('set_weight_offset', { instanceKey: evItem.instanceKey, offset: 40 })
+      assert.equal(wSet.weightOffset, 40)
+      const wClr = await callTool('set_weight_offset', { instanceKey: evItem.instanceKey, offset: 0 })
+      assert.equal(wClr.cleared, true)
+
+      await callToolErr('reset_schedule', { confirm: false })
+      await callTool('reset_schedule', { confirm: true })
+      await callTool('set_debug_date_override', { date: null })
+
+      // 9. Kitchen pre-prep & day menu templates
+      const pp = await callTool('manage_pre_prep', {
+        action: 'upsert',
+        name: 'Chopped Onions',
+        unit: 'g',
+        stockQuantity: 250,
+        shelfLifeDays: 3,
+      })
+      const recipe = await callTool('upsert_recipe', {
+        title: 'Quick Curry',
+        mealGroup: 'dinner',
+        prePrepItems: [{ prePrepId: pp.prePrepItem.id, quantity: 50 }],
+      })
+      await callTool('set_meal_slot', {
+        slotId: 'dinner',
+        dayIndex: 0,
+        recipeIds: [recipe.recipe.id],
+      })
+      const savedTpl = await callTool('manage_day_menu_templates', {
+        action: 'save_from_day',
+        dayIndex: 0,
+        name: 'Curry Monday',
+      })
+      await callTool('manage_day_menu_templates', {
+        action: 'apply_to_day',
+        dayIndex: 2,
+        templateId: savedTpl.template.id,
+      })
+      const wedMenu = await callTool('get_menu_plan', { dayIndex: 2, daysCount: 1 })
+      assert.equal(
+        wedMenu.data.days[0].slots.find((s: { slotId: string }) => s.slotId === 'dinner').dishes[0].recipeId,
+        recipe.recipe.id
+      )
+      await callTool('manage_pre_prep', { action: 'delete', prePrepId: pp.prePrepItem.id })
+      const recipesAfterPp = await callTool('list_recipes')
+      assert.equal(recipesAfterPp.data[0].prePrepItems.length, 0)
+      await callTool('manage_day_menu_templates', {
+        action: 'delete',
+        templateId: savedTpl.template.id,
+      })
+
+      // 10. Cascade deletes across obligations, recovery, events, rot, and templates
+      await callTool('delete_block', { blockId: block.block.id })
+      const obAfterBlk = await callTool('list_obligations')
+      assert.equal(obAfterBlk.data.obligations[0].blockIds, undefined)
+
+      await callTool('delete_task', { taskId: parentTask.task.id })
+      const recAfterTask = await callTool('list_recovery_plans')
+      assert.equal(recAfterTask.data.recoveryPlans[0].taskIds.length, 0)
+      assert.equal(recAfterTask.data.recoveryPlans[0].autoCondition, undefined)
+      const rotAfterTask = await callTool('list_rot_entries')
+      assert.equal(rotAfterTask.data.entries[0].suspendedTaskIds.length, 0)
+
+      await callTool('delete_obligation', { obligationId: ob.obligation.id })
+      await callTool('delete_recovery_plan', { planId: rec.recoveryPlan.id })
+      await callTool('delete_event', { eventId: event.event.id })
+      await callTool('manage_event_template', { action: 'delete', templateId: evTpl.eventTemplate.id })
+      await callTool('manage_rot_entry', { action: 'delete', entryId: rot.entry.id })
+      await callTool('manage_day_plan', { action: 'delete', dayPlanId: dayPlan.dayPlan.id })
+      await callTool('manage_day_plan', { action: 'delete', dayPlanId: holidayPlan.dayPlan.id })
+      await callTool('manage_anchor_template', { action: 'delete', templateId: tpl.template.id })
+      await callTool('manage_slot', { action: 'delete', slotId: morningSlot.slot.id })
+      await callTool('manage_anchor', { action: 'delete', anchorId: wake.anchor.id })
+      await callTool('manage_anchor', { action: 'delete', anchorId: workEnd.anchor.id })
+
+      // Settings remain untouched
+      const finalRaw = JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, string>
+      assert.match(finalRaw['to-live-settings'], /keep-private/)
+    } finally {
+      await Promise.all([client.close(), server.close()])
+      if (prevStateFile === undefined) delete process.env.TO_LIVE_STATE_FILE
+      else process.env.TO_LIVE_STATE_FILE = prevStateFile
     }
   })
 })
