@@ -5,6 +5,7 @@ import { useObligationStore } from './store/obligationStore'
 import { usePlannerStore } from './store/plannerStore'
 import { useRecoveryStore } from './store/recoveryStore'
 import { useRotStore } from './store/rotStore'
+import { useRulesStore } from './store/rulesStore'
 import { useRoutineStore } from './store/routineStore'
 import { useSchedulerStore } from './store/schedulerStore'
 import { useSettingsStore } from './store/settingsStore'
@@ -17,6 +18,7 @@ export const CLOUD_SYNC_STORE_KEYS = [
   'to-live-planner',
   'to-live-recovery',
   'to-live-rot',
+  'to-live-rules',
   'to-live-routines',
   'to-live-scheduler',
   'to-live-tasks',
@@ -39,6 +41,7 @@ const SYNC_STORES: Array<{ key: (typeof CLOUD_SYNC_STORE_KEYS)[number]; store: P
   { key: 'to-live-planner', store: usePlannerStore },
   { key: 'to-live-recovery', store: useRecoveryStore },
   { key: 'to-live-rot', store: useRotStore },
+  { key: 'to-live-rules', store: useRulesStore },
   { key: 'to-live-routines', store: useRoutineStore },
   { key: 'to-live-scheduler', store: useSchedulerStore },
   { key: 'to-live-tasks', store: useTaskStore },
@@ -173,6 +176,8 @@ function hasMeaningfulLocalData(): boolean {
     usePlannerStore.getState().dayPlans.length > 0 ||
     usePlannerStore.getState().calendarEvents.length > 0 ||
     useRotStore.getState().entries.length > 0 ||
+    useRulesStore.getState().rules.length > 0 ||
+    useRulesStore.getState().categories.length > 0 ||
     useSchedulerStore.getState().adhocTasks.length > 0 ||
     useSchedulerStore.getState().doneTasks.length > 0 ||
     useSchedulerStore.getState().confirmedAnchors.length > 0 ||

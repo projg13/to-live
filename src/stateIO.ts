@@ -16,6 +16,7 @@ const STORE_KEYS = [
   'to-live-scheduler',
   'to-live-recovery',
   'to-live-rot',
+  'to-live-rules',
   'to-live-settings',
 ] as const
 

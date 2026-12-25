@@ -99,6 +99,16 @@ import {
   upsertIngredient,
   upsertRecipe,
 } from './kitchenOps.ts'
+import {
+  createRule,
+  deleteRule,
+  listRules,
+  logRuleMistake,
+  manageRuleCategory,
+  organizeRules,
+  toggleRuleInternalized,
+  updateRule,
+} from './rulesOps.ts'
 
 const weightPointSchema = z.object({
   time: z.number().min(0).max(1439).describe('Minutes from midnight (0-1439)'),
@@ -1780,6 +1790,190 @@ export function createToLiveMcpServer(backendConfig?: StateBackendConfig): McpSe
             }
             return { ...res, commitMessage: res.commitMessage }
           })
+  )
+
+  // --- Personal Rules (Category Tree, Master List & Internalized Toggle) ---
+
+  server.registerTool(
+    'list_rules',
+    {
+      title: 'List Personal Rules (Tree & Master List)',
+      description:
+        'List personal rules organized both as a nested category tree (with recursive internalized/total stats) and a flat masterList with categoryPath breadcrumbs. Supports search, category filtering (including descendants), and internalized filtering.',
+      inputSchema: {
+        search: z.string().optional(),
+        categoryId: z.string().min(1).optional(),
+        categoryPath: z.string().min(1).optional().describe('Category path like "Health > Sleep"'),
+        uncategorizedOnly: z.boolean().optional(),
+        includeDescendants: z.boolean().optional().describe('Include subcategory rules when filtering by category (default true)'),
+        internalized: z.boolean().optional(),
+        view: z.enum(['both', 'tree', 'master']).optional(),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    async (args) => runRead((slices) => listRules(slices, args))
+  )
+
+  server.registerTool(
+    'manage_rule_category',
+    {
+      title: 'Manage Rule Category Tree',
+      description:
+        'Create, rename, reparent (cycle-checked), reorder, or delete rule categories. categoryPath/parentPath accept "Parent > Child" paths and auto-create intermediate categories on upsert.',
+      inputSchema: {
+        action: z.enum(['upsert', 'delete']),
+        categoryId: z.string().min(1).optional(),
+        name: z.string().optional(),
+        categoryPath: z.string().optional().describe('Full path like "Health > Sleep > Night"'),
+        parentId: z.string().nullable().optional(),
+        parentPath: z.string().nullable().optional(),
+        description: z.string().nullable().optional(),
+        order: z.number().int().optional(),
+        mode: z
+          .enum(['promote', 'uncategorize', 'cascade'])
+          .optional()
+          .describe('On delete: promote children & rules up (default), uncategorize rules, or cascade delete subtree'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => manageRuleCategory(slices, args))
+  )
+
+  server.registerTool(
+    'create_rule',
+    {
+      title: 'Create Personal Rule',
+      description:
+        'Add a personal rule under a categoryId, categoryPath (e.g. "Health > Sleep"), categoryName, or null (Uncategorized), including optional mistake, learning, and realization source fields explaining why the rule exists. Set createCategoryIfMissing=true to create nested category paths on the fly.',
+      inputSchema: {
+        title: z.string().min(1),
+        description: z.string().optional(),
+        mistake: z.string().optional().describe('Mistake or incident that prompted this rule'),
+        learning: z.string().optional().describe('Takeaway learned from the mistake'),
+        realization: z.string().optional().describe('Core realization explaining why this rule matters'),
+        mistakeCount: z.number().int().nonnegative().optional().describe('How many times the mistake was repeated'),
+        categoryId: z.string().nullable().optional(),
+        categoryPath: z.string().nullable().optional(),
+        categoryName: z.string().nullable().optional(),
+        createCategoryIfMissing: z.boolean().optional(),
+        internalized: z.boolean().optional(),
+        order: z.number().int().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => createRule(slices, args))
+  )
+
+  server.registerTool(
+    'update_rule',
+    {
+      title: 'Update Personal Rule',
+      description: 'Edit a rule statement, notes, mistake/learning/realization source fields, category, order, or internalized state (lookup by ruleId or matchTitle). Pass null to clear optional text fields.',
+      inputSchema: {
+        ruleId: z.string().min(1).optional(),
+        matchTitle: z.string().min(1).optional(),
+        title: z.string().min(1).optional(),
+        description: z.string().nullable().optional(),
+        mistake: z.string().nullable().optional(),
+        learning: z.string().nullable().optional(),
+        realization: z.string().nullable().optional(),
+        mistakeCount: z.number().int().nonnegative().nullable().optional(),
+        categoryId: z.string().nullable().optional(),
+        categoryPath: z.string().nullable().optional(),
+        categoryName: z.string().nullable().optional(),
+        createCategoryIfMissing: z.boolean().optional(),
+        internalized: z.boolean().optional(),
+        order: z.number().int().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => updateRule(slices, args))
+  )
+
+  server.registerTool(
+    'toggle_rule_internalized',
+    {
+      title: 'Toggle Rule Internalized',
+      description: 'Toggle whether a personal rule is internalized (or pass internalized=true/false explicitly).',
+      inputSchema: {
+        ruleId: z.string().min(1).optional(),
+        title: z.string().min(1).optional(),
+        internalized: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    },
+    async (args) => runWrite((slices) => toggleRuleInternalized(slices, args))
+  )
+
+  server.registerTool(
+    'log_rule_mistake',
+    {
+      title: 'Log Repeated Mistake for Rule',
+      description:
+        'Log another repeat occurrence of the mistake behind a rule (increments mistakeCount and adds a dated event with optional note), directly set the count (setCount), or remove an event (removeEventId).',
+      inputSchema: {
+        ruleId: z.string().min(1).optional(),
+        title: z.string().min(1).optional(),
+        date: z.string().optional().describe('YYYY-MM-DD (defaults to today)'),
+        note: z.string().optional().describe('Optional note on what happened this time'),
+        setCount: z.number().int().nonnegative().optional().describe('Directly set mistakeCount instead of appending an event'),
+        removeEventId: z.string().min(1).optional().describe('Remove a previously logged mistake event ID and decrement count'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => logRuleMistake(slices, args))
+  )
+
+  server.registerTool(
+    'delete_rule',
+    {
+      title: 'Delete Personal Rule',
+      description: 'Delete a personal rule by ruleId or title.',
+      inputSchema: {
+        ruleId: z.string().min(1).optional(),
+        title: z.string().min(1).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    async (args) => runWrite((slices) => deleteRule(slices, args))
+  )
+
+  server.registerTool(
+    'organize_rules',
+    {
+      title: 'Organize Rules & Category Tree (Batch)',
+      description:
+        'Atomically ensure nested category paths, reparent/reorder categories (cycle-checked), and move/update rules across the category tree in a single write.',
+      inputSchema: {
+        ensureCategoryPaths: z.array(z.string().min(1)).optional(),
+        reparentCategories: z
+          .array(
+            z.object({
+              categoryId: z.string().min(1).optional(),
+              categoryPath: z.string().min(1).optional(),
+              parentId: z.string().nullable().optional(),
+              parentPath: z.string().nullable().optional(),
+              order: z.number().int().optional(),
+            })
+          )
+          .optional(),
+        moveRules: z
+          .array(
+            z.object({
+              ruleId: z.string().min(1).optional(),
+              title: z.string().min(1).optional(),
+              categoryId: z.string().nullable().optional(),
+              categoryPath: z.string().nullable().optional(),
+              order: z.number().int().optional(),
+              internalized: z.boolean().optional(),
+            })
+          )
+          .optional(),
+        createMissingCategories: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async (args) => runWrite((slices) => organizeRules(slices, args))
   )
 
   return server

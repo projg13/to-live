@@ -199,7 +199,12 @@ test('MCP protocol server handles AppSnapshot format end-to-end', async () => {
       await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
 
       const { tools } = await client.listTools()
-      assert.equal(tools.length, 77)
+      assert.equal(tools.length, 85)
+      assert.ok(tools.some((t) => t.name === 'list_rules'))
+      assert.ok(tools.some((t) => t.name === 'log_rule_mistake'))
+      assert.ok(tools.some((t) => t.name === 'manage_rule_category'))
+      assert.ok(tools.some((t) => t.name === 'toggle_rule_internalized'))
+      assert.ok(tools.some((t) => t.name === 'organize_rules'))
       assert.ok(tools.some((t) => t.name === 'list_events'))
       assert.ok(tools.some((t) => t.name === 'create_event'))
       assert.ok(tools.some((t) => t.name === 'list_obligations'))
@@ -847,7 +852,7 @@ test('HTTP MCP server supports OAuth 2.1 + PKCE, /mcp tools, and /api/state opti
         await listToolsRes.text(),
         listToolsRes.headers.get('content-type')
       ) as { result: { tools: Array<{ name: string }> } }
-      assert.equal(listJson.result.tools.length, 77)
+      assert.equal(listJson.result.tools.length, 85)
 
       const createTaskRes = await fetch(`${publicUrl}/mcp`, {
         method: 'POST',
@@ -1394,6 +1399,236 @@ test('MCP routine & anchor tools communicate resolved slot timings, support stri
       })
       const afterRemove = await callTool('get_routine', { routineId: routine.routine.id })
       assert.equal(afterRemove.data.orderedTasks[0].slotWeightsResolved.length, 1)
+    } finally {
+      await Promise.all([client.close(), server.close()])
+      if (prevStateFile === undefined) delete process.env.TO_LIVE_STATE_FILE
+      else process.env.TO_LIVE_STATE_FILE = prevStateFile
+    }
+  })
+})
+
+test('MCP personal rules tools manage category trees, master list, internalization toggle, batch organization, and delete modes', async () => {
+  await withTempDir(async (dir) => {
+    const filePath = path.join(dir, 'rules-state.json')
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        'to-live-settings': JSON.stringify({ state: { githubToken: 'keep-private' } }),
+      }),
+      'utf8'
+    )
+
+    const prevStateFile = process.env.TO_LIVE_STATE_FILE
+    process.env.TO_LIVE_STATE_FILE = filePath
+
+    const server = createToLiveMcpServer()
+    const client = new Client({ name: 'rules-test-client', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+
+    const callTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, undefined, `Expected ${name} to succeed, got: ${JSON.stringify(res)}`)
+      return JSON.parse((res.content as { text: string }[])[0].text)
+    }
+
+    const callToolErr = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await client.callTool({ name, arguments: args })
+      assert.equal(res.isError, true, `Expected ${name} to fail, got: ${JSON.stringify(res)}`)
+    }
+
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+      // 1. Nested category tree creation via path & direct parentId
+      const health = await callTool('manage_rule_category', {
+        action: 'upsert',
+        name: 'Health',
+        description: 'Physical & mental health rules',
+      })
+      const sleep = await callTool('manage_rule_category', {
+        action: 'upsert',
+        name: 'Sleep',
+        parentId: health.category.id,
+      })
+
+      // Reject self/descendant cycle reparenting
+      await callToolErr('manage_rule_category', {
+        action: 'upsert',
+        categoryId: health.category.id,
+        parentId: sleep.category.id,
+      })
+
+      // Create rule under nested path auto-creating "Wind-down" with mistake/learning/realization source fields
+      const r1 = await callTool('create_rule', {
+        title: 'No phone in bed',
+        description: 'Charge phone outside arm reach',
+        mistake: 'Scrolled until 2 AM three nights in a row',
+        learning: 'Willpower fails at midnight; friction beats discipline',
+        realization: 'Sleep protects every decision made the next day',
+        categoryPath: 'Health > Sleep > Wind-down',
+        createCategoryIfMissing: true,
+      })
+      assert.equal(r1.rule.categoryPath, 'Health > Sleep > Wind-down')
+      assert.equal(r1.createdCategories, 1)
+      assert.equal(r1.rule.mistake, 'Scrolled until 2 AM three nights in a row')
+      assert.equal(r1.rule.learning, 'Willpower fails at midnight; friction beats discipline')
+      assert.equal(r1.rule.realization, 'Sleep protects every decision made the next day')
+
+      // Search matches mistake/learning/realization text
+      const byRealization = await callTool('list_rules', {
+        search: 'protects every decision',
+        view: 'master',
+      })
+      assert.equal(byRealization.data.masterList.length, 1)
+      assert.equal(byRealization.data.masterList[0].id, r1.rule.id)
+
+      // Update & clear one source field with null
+      const clearedMistake = await callTool('update_rule', {
+        ruleId: r1.rule.id,
+        mistake: null,
+        realization: 'Rested mornings beat late-night scrolling',
+      })
+      assert.equal(clearedMistake.rule.mistake, undefined)
+      assert.equal(clearedMistake.rule.realization, 'Rested mornings beat late-night scrolling')
+
+      // Log repeat mistake events, search by event note, setCount, and remove event
+      const rep1 = await callTool('log_rule_mistake', {
+        ruleId: r1.rule.id,
+        date: '2026-12-20',
+        note: 'Kept doomscrolling after midnight',
+      })
+      assert.equal(rep1.mistakeCount, 1)
+      const rep2 = await callTool('log_rule_mistake', {
+        ruleId: r1.rule.id,
+        date: '2026-12-24',
+        note: 'Ignored bedtime alarm',
+      })
+      assert.equal(rep2.mistakeCount, 2)
+      assert.equal(rep2.rule.mistakeEvents.length, 2)
+
+      const byEventNote = await callTool('list_rules', {
+        search: 'doomscrolling',
+        view: 'master',
+      })
+      assert.equal(byEventNote.data.masterList.length, 1)
+      assert.equal(byEventNote.data.stats.totalMistakeRepeats, 2)
+
+      const setCnt = await callTool('log_rule_mistake', { ruleId: r1.rule.id, setCount: 4 })
+      assert.equal(setCnt.mistakeCount, 4)
+
+      const removedEv = await callTool('log_rule_mistake', {
+        ruleId: r1.rule.id,
+        removeEventId: rep2.rule.mistakeEvents[0].id,
+      })
+      assert.equal(removedEv.mistakeCount, 3)
+      assert.equal(removedEv.rule.mistakeEvents.length, 1)
+
+      const r2 = await callTool('create_rule', {
+        title: 'Morning sunlight 10m',
+        categoryId: health.category.id,
+        internalized: true,
+      })
+      const r3 = await callTool('create_rule', {
+        title: 'Write down top 1 task before sleeping',
+        categoryId: null,
+      })
+
+      // 2. Toggle internalized
+      const flipped = await callTool('toggle_rule_internalized', { ruleId: r1.rule.id })
+      assert.equal(flipped.internalized, true)
+      assert.ok(flipped.rule.internalizedAt)
+      const unflipped = await callTool('toggle_rule_internalized', {
+        ruleId: r1.rule.id,
+        internalized: false,
+      })
+      assert.equal(unflipped.internalized, false)
+      assert.equal(unflipped.rule.internalizedAt, undefined)
+
+      // 3. Tree & Master list with recursive stats and filters
+      const allRules = await callTool('list_rules', { view: 'both' })
+      assert.equal(allRules.data.stats.total, 3)
+      assert.equal(allRules.data.stats.internalized, 1)
+      assert.equal(allRules.data.stats.active, 2)
+      assert.equal(allRules.data.stats.uncategorized, 1)
+      assert.equal(allRules.data.tree[0].category.name, 'Health')
+      assert.equal(allRules.data.tree[0].stats.total, 2)
+      assert.equal(allRules.data.tree[0].directStats.total, 1)
+      assert.equal(allRules.data.masterList.length, 3)
+      assert.equal(
+        allRules.data.masterList.find((r: { id: string }) => r.id === r1.rule.id).categoryPath,
+        'Health > Sleep > Wind-down'
+      )
+
+      // Filter by category with vs without descendants
+      const withDesc = await callTool('list_rules', {
+        categoryPath: 'Health',
+        includeDescendants: true,
+        view: 'master',
+      })
+      assert.equal(withDesc.data.masterList.length, 2)
+      const directOnly = await callTool('list_rules', {
+        categoryPath: 'Health',
+        includeDescendants: false,
+        view: 'master',
+      })
+      assert.equal(directOnly.data.masterList.length, 1)
+      assert.equal(directOnly.data.masterList[0].id, r2.rule.id)
+
+      // 4. Batch organize rules into a new branch & update internalized state
+      const org = await callTool('organize_rules', {
+        ensureCategoryPaths: ['Work > Deep Work'],
+        moveRules: [
+          {
+            ruleId: r3.rule.id,
+            categoryPath: 'Work > Deep Work',
+            internalized: true,
+          },
+        ],
+      })
+      assert.equal(org.updatedRules, 1)
+      assert.equal(org.stats.internalized, 2)
+      assert.equal(org.stats.uncategorized, 0)
+
+      // 5. Category delete modes: promote -> uncategorize -> cascade
+      await callTool('manage_rule_category', {
+        action: 'delete',
+        categoryId: sleep.category.id,
+        mode: 'promote',
+      })
+      const afterPromote = await callTool('list_rules', { view: 'master' })
+      assert.equal(
+        afterPromote.data.masterList.find((r: { id: string }) => r.id === r1.rule.id).categoryPath,
+        'Health > Wind-down'
+      )
+
+      await callTool('manage_rule_category', {
+        action: 'delete',
+        categoryPath: 'Health > Wind-down',
+        mode: 'uncategorize',
+      })
+      const afterUncat = await callTool('list_rules', { view: 'master' })
+      assert.equal(
+        afterUncat.data.masterList.find((r: { id: string }) => r.id === r1.rule.id).categoryPath,
+        'Uncategorized'
+      )
+
+      await callTool('manage_rule_category', {
+        action: 'delete',
+        categoryPath: 'Work',
+        mode: 'cascade',
+      })
+      const afterCascade = await callTool('list_rules', { view: 'master' })
+      assert.equal(afterCascade.data.stats.total, 2) // r1 (uncategorized) + r2 (Health)
+
+      // Delete individual rule
+      await callTool('delete_rule', { ruleId: r1.rule.id })
+      const finalRules = await callTool('list_rules', { view: 'master' })
+      assert.equal(finalRules.data.stats.total, 1)
+
+      // Settings untouched & to-live-rules persisted
+      const raw = JSON.parse(await fs.readFile(filePath, 'utf8')) as Record<string, string>
+      assert.ok(raw['to-live-rules'])
+      assert.match(raw['to-live-settings'], /keep-private/)
     } finally {
       await Promise.all([client.close(), server.close()])
       if (prevStateFile === undefined) delete process.env.TO_LIVE_STATE_FILE

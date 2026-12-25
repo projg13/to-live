@@ -12,6 +12,7 @@ import type { CalendarEvent, DayPlan, EventTemplate, WeekPlan } from '../src/typ
 import type { Obligation } from '../src/types/obligation.ts'
 import type { RecoveryPlan } from '../src/types/recovery.ts'
 import type { RotEntry } from '../src/types/rot.ts'
+import type { Rule, RuleCategory } from '../src/types/rules.ts'
 import type {
   AdhocTask,
   AnchorConfirmation,
@@ -39,6 +40,7 @@ export const STORE_KEYS = {
   obligations: 'to-live-obligations',
   recovery: 'to-live-recovery',
   rot: 'to-live-rot',
+  rules: 'to-live-rules',
   scheduler: 'to-live-scheduler',
   menu: 'to-live-menu',
 } as const
@@ -81,6 +83,11 @@ export interface RotSliceState {
   entries: RotEntry[]
 }
 
+export interface RulesSliceState {
+  categories: RuleCategory[]
+  rules: Rule[]
+}
+
 export interface SchedulerSliceState {
   schedule: WeekSchedule | null
   confirmedAnchors: AnchorConfirmation[]
@@ -108,6 +115,7 @@ export interface DomainSlices {
   obligations: ZustandPersisted<ObligationsSliceState>
   recovery: ZustandPersisted<RecoverySliceState>
   rot: ZustandPersisted<RotSliceState>
+  rules: ZustandPersisted<RulesSliceState>
   scheduler: ZustandPersisted<SchedulerSliceState>
   menu: ZustandPersisted<MenuDataState>
 }
@@ -158,6 +166,12 @@ export function extractDomainSlices(envelope: LoadedStateEnvelope): DomainSlices
       { entries: [] },
       2
     ),
+    rules: readZustandSlice<RulesSliceState>(
+      envelope,
+      STORE_KEYS.rules,
+      { categories: [], rules: [] },
+      1
+    ),
     scheduler: readZustandSlice<SchedulerSliceState>(
       envelope,
       STORE_KEYS.scheduler,
@@ -196,6 +210,7 @@ export function persistDomainSlices(envelope: LoadedStateEnvelope, slices: Domai
   writeZustandSlice(envelope, STORE_KEYS.obligations, slices.obligations)
   writeZustandSlice(envelope, STORE_KEYS.recovery, slices.recovery)
   writeZustandSlice(envelope, STORE_KEYS.rot, slices.rot)
+  writeZustandSlice(envelope, STORE_KEYS.rules, slices.rules)
   writeZustandSlice(envelope, STORE_KEYS.scheduler, slices.scheduler)
   writeZustandSlice(envelope, STORE_KEYS.menu, slices.menu)
 }

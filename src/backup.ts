@@ -12,6 +12,7 @@ export function serializeAppState(): string {
     'to-live-planner',
     'to-live-recovery',
     'to-live-rot',
+    'to-live-rules',
     'to-live-routines',
     'to-live-scheduler',
     'to-live-tasks',

@@ -16,6 +16,7 @@ import DayPlannerPanel from './components/DayPlannerPanel'
 import EventPanel from './components/EventPanel'
 import RecoveryPanel from './components/RecoveryPanel'
 import RotPanel from './components/RotPanel'
+import RulesPanel from './components/RulesPanel'
 import SettingsPanel from './components/SettingsPanel'
 import MenuPanel from './components/MenuPanel'
 
@@ -40,6 +41,7 @@ const manageItems: ManageItem[] = [
   // System & Resilience
   { id: 'Recovery Plans', label: 'Recovery Plans', icon: '🛡️', category: 'resilience' },
   { id: 'Rot', label: 'Rot Track', icon: '🍂', category: 'resilience' },
+  { id: 'Rules', label: 'Rules', icon: '📜', category: 'resilience' },
   { id: 'Settings', label: 'Settings', icon: '⚙️', category: 'resilience' },
 ]
 
@@ -230,6 +232,7 @@ function App() {
                 {activePanel === 'Events' && <EventPanel />}
                 {activePanel === 'Recovery Plans' && <RecoveryPanel />}
                 {activePanel === 'Rot' && <RotPanel />}
+                {activePanel === 'Rules' && <RulesPanel />}
                 {activePanel === 'Settings' && <SettingsPanel />}
               </div>
             </div>

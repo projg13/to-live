@@ -10,6 +10,7 @@ export const SYNC_DATA_STORE_KEYS = [
   'to-live-planner',
   'to-live-recovery',
   'to-live-rot',
+  'to-live-rules',
   'to-live-routines',
   'to-live-scheduler',
   'to-live-tasks',
